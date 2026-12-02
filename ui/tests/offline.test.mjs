@@ -531,3 +531,34 @@ test("cached audio avoids full-file JavaScript buffers and unnecessary body read
     if (!range && method === "GET") assert.equal(response, source);
   }
 });
+
+test("native playback can stream while a next-track download is pending", async () => {
+  const url = "https://gist.wavey.info/api/gists/AbCdEf0123456789/revisions/1/narration/audio";
+  const requests = [];
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const harness = workerHarness(async request => {
+    const range = request.headers.get("range");
+    requests.push(range);
+    if (range) return new Response("a", { status: 206 });
+    await gate;
+    return new Response("ab", { headers: { "content-type": "audio/mpeg" } });
+  });
+  function request(headers) {
+    return new Promise(resolve => harness.listeners.get("fetch")({
+      request: new Request(url, { headers }),
+      respondWith: resolve
+    }));
+  }
+
+  const prefetch = request({ Accept: "audio/mpeg" });
+  const streaming = request({ Range: "bytes=0-0" });
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(requests, [null, "bytes=0-0"]);
+  } finally {
+    release();
+  }
+  assert.equal(await (await streaming).text(), "a");
+  assert.equal(await (await prefetch).text(), "ab");
+});

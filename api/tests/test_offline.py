@@ -18,7 +18,9 @@ def _request_narration(client, gist_id, revision_number=1):
     assert response.status_code == 202
 
 
-def _mark_only_narration_ready(app, audio=b"ID3offline-audio"):
+def _mark_only_narration_ready(
+    app, audio=b"ID3offline-audio", finished_at="2026-08-28T12:00:00.000Z"
+):
     with gist_connection(app) as conn:
         row = conn.execute(
             "select id from narrations order by id desc limit 1"
@@ -36,8 +38,8 @@ def _mark_only_narration_ready(app, audio=b"ID3offline-audio"):
                 (
                     hashlib.sha256(audio).hexdigest(),
                     len(audio),
-                    "2026-08-28T12:00:00.000Z",
-                    "2026-08-28T12:00:00.000Z",
+                    finished_at,
+                    finished_at,
                     row["id"],
                 ),
             )
@@ -119,3 +121,23 @@ def test_offline_manifest_projects_service_owned_audio_until_gist_deletion(clien
     )
     assert deleted.status_code == 204
     assert client.get("/api/v1/me/offline-manifest").get_json()["gists"] == []
+
+
+def test_offline_recordings_follow_completion_time_across_owners(client, app):
+    reader = make_key(app, "reader")
+    author = make_key(app, "author")
+    _login(client, reader)
+    recordings = []
+    for key, title, finished_at in (
+        (reader, "Old owned", "2026-08-27T12:00:00.000Z"),
+        (author, "New shared", "2026-08-28T12:00:00.000Z"),
+        (reader, "Tied owned", "2026-08-28T12:00:00.000Z"),
+    ):
+        gist_id = create_gist(client, key, markdown=f"# {title}").get_json()["id"]
+        _request_narration(client, gist_id)
+        _mark_only_narration_ready(app, finished_at=finished_at)
+        recordings.append(gist_id)
+
+    items = client.get("/api/v1/me/offline-manifest").get_json()["gists"]
+    assert [item["id"] for item in items] == recordings[::-1]
+    assert [item["owned"] for item in items] == [True, False, True]

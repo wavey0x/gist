@@ -12,7 +12,7 @@ def _account_marker(key_value):
     return hashlib.sha256(value).hexdigest()
 
 
-def _manifest_item(app, conn, row, *, owned, narration=None):
+def _manifest_item(conn, row, *, owned):
     file_rows = _load_revision_files(conn, row["revision_id"])
     lead = lead_filename(file_rows)
     lead_html = (
@@ -33,7 +33,7 @@ def _manifest_item(app, conn, row, *, owned, narration=None):
         ),
         "author_name": row["author_name"],
         "updated_at": row["updated_at"],
-        "narration": narration,
+        "narration": None,
     }
     if row["author_avatar_url"]:
         item["author_avatar_url"] = row["author_avatar_url"]
@@ -95,33 +95,27 @@ def get_offline_manifest(app, auth):
             (auth.key_id,),
         ).fetchall()
 
-        items = {}
+        owned = {}
         for row in owned_rows:
             key = (row["external_id"], row["revision_number"])
-            items[key] = _manifest_item(app, conn, row, owned=True)
+            owned[key] = _manifest_item(conn, row, owned=True)
 
+        recordings = []
         for row in narration_rows:
             if not _ready_audio_is_valid(row):
                 continue
-            narration = {
+            key = (row["external_id"], row["revision_number"])
+            item = owned.pop(key, None)
+            if item is None:
+                item = _manifest_item(conn, row, owned=row["owner_key_id"] == auth.key_id)
+            item["narration"] = {
                 "etag": row["audio_sha256"],
                 "byte_size": row["byte_size"],
             }
-            key = (row["external_id"], row["revision_number"])
-            existing = items.get(key)
-            if existing is not None:
-                existing["narration"] = narration
-                continue
-            items[key] = _manifest_item(
-                app,
-                conn,
-                row,
-                owned=row["owner_key_id"] == auth.key_id,
-                narration=narration,
-            )
+            recordings.append(item)
 
     return {
         "account_marker": _account_marker(auth.key_value),
         "generated_at": utc_now(),
-        "gists": list(items.values()),
+        "gists": [*owned.values(), *recordings],
     }

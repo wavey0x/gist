@@ -1,6 +1,7 @@
 "use client";
 
 import { useSyncExternalStore } from "react";
+import { downloadNarrationBlob, narrationDownloadPending } from "./narration-download";
 import {
   getListenQueue,
   moveToFront,
@@ -494,16 +495,6 @@ function releaseLocalCopy() {
   sourceSwap = null;
 }
 
-async function downloadNarrationBlob(url: string, signal?: AbortSignal) {
-  const response = await fetch(url, { headers: { Accept: "audio/mpeg" }, signal });
-  if (!response.ok) {
-    return null;
-  }
-  const blob = await response.blob();
-  const expectedSize = Number(response.headers.get("content-length"));
-  return expectedSize > 0 && blob.size !== expectedSize ? null : blob;
-}
-
 // iOS can suspend the service worker and drop proxied range requests while
 // locked, so playback must not need either once the recording is in memory.
 function ensureLocalCopy(download: boolean) {
@@ -537,6 +528,10 @@ function ensureLocalCopy(download: boolean) {
       return;
     }
     localCopy.loading = null;
+    if (!blob && download && state.opened && audio && !audio.hasAttribute("src")) {
+      audio.src = track.url;
+      if (playbackWanted) void playAudio();
+    }
     if (!blob && download && state.opened && copyRetryAttempts < MAX_COPY_RETRIES) {
       // The connection may be down or flaky. Keep trying in the background so
       // playback stops depending on the network as soon as it can.
@@ -552,7 +547,7 @@ function ensureLocalCopy(download: boolean) {
       localCopy.pendingUrl = URL.createObjectURL(
         blob.type ? blob : new Blob([blob], { type: "audio/mpeg" })
       );
-      adoptLocalCopy(networkInterrupted && playbackWanted);
+      adoptLocalCopy(!audio?.hasAttribute("src") || (networkInterrupted && playbackWanted));
       void prepareNextRecording();
     }
   })();
@@ -560,8 +555,7 @@ function ensureLocalCopy(download: boolean) {
   return loading;
 }
 
-// force: the stream has failed, so the in-memory copy is the only way to keep
-// playing, even from a hidden page.
+// Force the switch when there is no working stream, even on a hidden page.
 function adoptLocalCopy(force = false) {
   const copy = localCopy;
   if (!copy.pendingUrl || !audio) {
@@ -653,7 +647,12 @@ function setSource(track: AudioTrack) {
   update({ track, currentTime: 0, duration: 0, playing: false, buffering: false, message: "" });
   const prepared = takePreparedRecording(track);
   if (prepared) localCopy.url = URL.createObjectURL(prepared);
-  target.src = localCopy.url ?? track.url;
+  if (localCopy.url) {
+    target.src = localCopy.url;
+  } else if (target.hasAttribute("src")) {
+    target.removeAttribute("src");
+    target.load();
+  }
   syncMediaMetadata();
 }
 
@@ -667,6 +666,14 @@ async function playAudio(failureMessage = "Audio could not be played.") {
   networkInterrupted = false;
   const attempt = ++playAttempt;
   update({ playing: true, buffering: audio.readyState < HTMLMediaElement.HAVE_FUTURE_DATA, message: "" });
+  // Opening a player during a full download can use that copy directly.
+  // Keep play() in the user gesture even while the element awaits its source.
+  if (
+    !audio.hasAttribute("src") && state.track &&
+    (handedDownload || !narrationDownloadPending(state.track.url))
+  ) {
+    audio.src = state.track.url;
+  }
   if (audio.error) {
     sourceSwap = { position: state.currentTime };
     audio.load();
@@ -733,7 +740,7 @@ function scheduleNetworkRecovery() {
   recoveryTimer = setTimeout(recoverNetworkPlayback, delay);
 }
 
-// Load a track's metadata for its page unless the listener has something open.
+// Prepare the track for its page unless the listener has something open.
 export function prepareTrack(track: AudioTrack) {
   if (isTrack(state.track, track.gistId, track.revisionNumber)) {
     update({ track });

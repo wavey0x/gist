@@ -12,6 +12,8 @@ const budgetIds = [5, 1, 2, 3, 4].map((number) => `GalleryAudioBudget0${number}`
 const budgetNarrationPath = /^\/api\/v1\/gists\/(GalleryAudioBudget0[1-5])\/revisions\/1\/narration(\/audio)?$/;
 const sessions = ["wg_session=audio-test", "wg_session=audio-budget"];
 let budgetNarrations = 4;
+let pendingAudio;
+let releaseAudio;
 let audioStats = { manifests: 0, lastManifestAt: null, downloads: {} };
 const budgetHasNarration = (id) =>
   budgetNarrations === 5 || id !== budgetIds[0];
@@ -266,6 +268,15 @@ http
     };
     if (url.pathname === "/health") return respond(200, { ok: true });
     const signedIn = sessions.includes(req.headers.cookie);
+    if (url.pathname === "/audio-budget/hold") {
+      pendingAudio = new Promise(resolve => { releaseAudio = resolve; });
+      return respond(200, { ok: true });
+    }
+    if (url.pathname === "/audio-budget/release" || url.pathname === "/audio-budget/reset") {
+      releaseAudio?.();
+      pendingAudio = undefined;
+      if (url.pathname === "/audio-budget/release") return respond(200, { ok: true });
+    }
     if (url.pathname === "/audio-budget/reset") {
       budgetNarrations = Number(url.searchParams.get("narrations") || 4);
       audioStats = { manifests: 0, lastManifestAt: null, downloads: {} };
@@ -319,6 +330,7 @@ http
       }
       if (req.method === "GET" && !req.headers.range) {
         audioStats.downloads[id] = (audioStats.downloads[id] ?? 0) + 1;
+        if (pendingAudio) await pendingAudio;
       }
       res.writeHead(200, { "content-type": "audio/mpeg", "content-length": audio.length });
       return res.end(req.method === "HEAD" ? undefined : audio);

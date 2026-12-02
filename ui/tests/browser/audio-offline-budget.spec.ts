@@ -184,6 +184,16 @@ test("a library over its storage limit keeps one set of recordings", async ({ pa
   await expect(page.locator(".offline-settings-status")).toContainText(
     "1 recording over the storage limit"
   );
+
+  // Once the padding is removed, the evicted recording can be saved immediately.
+  await page.evaluate(async () => {
+    const cache = await caches.open("waveygist-content-v1");
+    await cache.delete("/api/images/img_BudgetPadding00001");
+    window.dispatchEvent(new Event("online"));
+  });
+  const restored = await syncSettled(page, warmStats.manifests + 11);
+  expect(savedRecordings(restored)).toEqual([1, 2, 3, 4, 5].map(recording));
+  expect((await audioStats()).downloads.GalleryAudioBudget04).toBe(2);
 });
 
 test("tabs that sync together fetch each recording once", async ({ page, context }) => {
@@ -194,4 +204,94 @@ test("tabs that sync together fetch each recording once", async ({ page, context
   expect((await audioStats()).downloads).toEqual(
     Object.fromEntries([1, 2, 3, 4].map((number) => [`GalleryAudioBudget0${number}`, 1]))
   );
+});
+
+test("a failed audio save backs off across syncs", async ({ page }) => {
+  await page.addInitScript(() => {
+    const put = Cache.prototype.put;
+    Cache.prototype.put = function(key, response) {
+      if (String(key).includes("GalleryAudioBudget01/revisions/1/narration/audio")) {
+        return Promise.reject(new DOMException("Storage is full", "QuotaExceededError"));
+      }
+      return put.call(this, key, response);
+    };
+  });
+  await page.goto("/me");
+  expect(savedRecordings(await syncSettled(page, 1))).toEqual([2, 3, 4].map(recording));
+  await page.reload();
+  expect(savedRecordings(await syncSettled(page, 2))).toEqual([2, 3, 4].map(recording));
+  expect((await audioStats()).downloads.GalleryAudioBudget01).toBe(1);
+});
+
+test("a second tab preserves a recording between the cache and index writes", async ({ page, context }) => {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let writing = false;
+  await page.exposeFunction("holdRecordingWrite", () => { writing = true; return gate; });
+  await page.addInitScript(() => {
+    const put = Cache.prototype.put;
+    Cache.prototype.put = async function(key, response) {
+      await put.call(this, key, response);
+      if (String(key).includes("GalleryAudioBudget01/revisions/1/narration/audio")) {
+        await (window as unknown as { holdRecordingWrite(): Promise<void> }).holdRecordingWrite();
+      }
+    };
+  });
+  try {
+    await page.goto("/me");
+    await expect.poll(() => writing).toBe(true);
+    const second = await context.newPage();
+    await second.goto("/me");
+    // Wait until the second tab has finished initialization and queued its sync.
+    await expect.poll(() => second.evaluate(async () =>
+      (await navigator.locks.query()).pending?.some(lock => lock.name === "waveygist:offline-sync")
+    )).toBe(true);
+  } finally { release(); }
+  expect(savedRecordings(await syncSettled(page, 2))).toEqual([1, 2, 3, 4].map(recording));
+  expect((await audioStats()).downloads.GalleryAudioBudget01).toBe(1);
+});
+
+test.describe("before the service worker takes control", () => {
+  test.use({ serviceWorkers: "block" });
+
+  test("opening the player joins an ongoing offline download", async ({ page }) => {
+    await fetch(`${fixture}/audio-budget/hold`);
+    try {
+      await page.goto("/GalleryAudioBudget01/revisions/1");
+      await expect.poll(async () => (await audioStats()).downloads.GalleryAudioBudget01).toBe(1);
+      await page.getByRole("button", { name: "Play article audio" }).click();
+    } finally {
+      await fetch(`${fixture}/audio-budget/release`);
+    }
+    const audio = page.locator("audio");
+    await expect.poll(() => audio.evaluate((node: HTMLAudioElement) => node.currentSrc)).toMatch(/^blob:/);
+    await expect.poll(() => audio.evaluate((node: HTMLAudioElement) => node.currentTime)).toBeGreaterThan(0);
+    expect(savedRecordings(await syncSettled(page, 1))).toContain(recording(1));
+    expect((await audioStats()).downloads.GalleryAudioBudget01).toBe(1);
+  });
+});
+
+test("playback in a second tab shares the origin download", async ({ page, context }) => {
+  await page.goto("/me");
+  await expect.poll(() => page.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true);
+  await syncSettled(page, 1);
+  await fetch(`${fixture}/audio-budget/narrations?count=5`);
+  let player: Page;
+  await fetch(`${fixture}/audio-budget/hold`);
+  try {
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await expect.poll(async () => (await audioStats()).downloads.GalleryAudioBudget05).toBe(1);
+    player = await context.newPage();
+    await player.goto("/GalleryAudioBudget05/revisions/1");
+    await Promise.all([
+      player.waitForRequest(request =>
+        request.url().endsWith("/narration/audio") && request.headers().accept === "audio/mpeg"
+      ),
+      player.getByRole("button", { name: "Play article audio" }).click()
+    ]);
+  } finally {
+    await fetch(`${fixture}/audio-budget/release`);
+  }
+  await expect.poll(() => player.locator("audio").evaluate((node: HTMLAudioElement) => node.currentTime)).toBeGreaterThan(0);
+  expect((await audioStats()).downloads.GalleryAudioBudget05).toBe(1);
 });

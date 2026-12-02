@@ -12,6 +12,7 @@ import {
   type AudioAttempt,
   type AudioCandidate
 } from "./offline-audio-plan";
+import { withNarrationDownload } from "./narration-download";
 import { galleryOptions, prepareGalleryImages } from "../public/gallery-model.mjs";
 import { migrateSavedTables } from "../public/offline-table-migration.mjs";
 
@@ -487,7 +488,7 @@ async function ensureCapacity(
 }
 
 function responseFromBytes(
-  bytes: ArrayBuffer,
+  bytes: ArrayBuffer | Blob,
   headers: HeadersInit
 ) {
   return new Response(bytes, { status: 200, headers });
@@ -496,7 +497,7 @@ function responseFromBytes(
 async function putResponse(
   cacheName: string,
   cacheKey: string,
-  bytes: ArrayBuffer,
+  bytes: ArrayBuffer | Blob,
   headers: HeadersInit
 ) {
   const cache = await caches.open(cacheName);
@@ -510,7 +511,7 @@ async function putResponse(
   }
 }
 
-async function writeCachedEntry(entry: OfflineEntry, bytes: ArrayBuffer, headers: HeadersInit) {
+async function writeCachedEntry(entry: OfflineEntry, bytes: ArrayBuffer | Blob, headers: HeadersInit) {
   const cacheName = cacheNameForEntry(entry);
   pendingCacheWrites.add(entry.cacheKey);
   try {
@@ -879,50 +880,39 @@ async function downloadNarration(
 ) {
   const { item, narration } = planned;
   const cacheKey = audioCacheKey(item.id, item.revision_number);
-  const response = await fetch(cacheKey, {
-    cache: "no-store",
-    credentials: "same-origin",
-    headers: { Accept: "audio/mpeg" },
-    signal
-  });
-  if (response.status !== 200) {
-    throw new Error(`Offline audio request failed: ${response.status}`);
-  }
-  const contentType = response.headers.get("content-type")?.split(";", 1)[0];
-  if (contentType !== "audio/mpeg") {
-    throw new Error("Invalid offline audio response");
-  }
-  const bytes = await response.arrayBuffer();
-  signal.throwIfAborted();
-  if (bytes.byteLength !== narration.byte_size) {
-    throw new Error("Offline audio size mismatch");
-  }
-  // An article saved while this was downloading may have taken the room.
-  if (!(await libraryHasRoom(planned.key, bytes.byteLength, byteLimit))) {
-    throw new OfflineStorageFullError();
-  }
-  const entry: OfflineEntry = {
-    key: planned.key,
-    kind: "audio",
-    cacheKey,
-    gistId: item.id,
-    revisionNumber: item.revision_number,
-    owned: false,
-    recentlyViewed: false,
-    accountRequested: true,
-    identity: narration.etag,
-    byteSize: bytes.byteLength,
-    lastPlayedAt: (await readEntry(planned.key))?.lastPlayedAt,
-    parents: [planned.parentKey],
-    rank
-  };
-  await writeCachedEntry(entry, bytes, {
-    "Accept-Ranges": "bytes",
-    "Content-Length": String(bytes.byteLength),
-    "Content-Type": "audio/mpeg",
-    ...(response.headers.get("etag")
-      ? { ETag: response.headers.get("etag") as string }
-      : {})
+  await withNarrationDownload(cacheKey, signal, "offline", async ({ blob, etag }) => {
+    if (blob.type.split(";", 1)[0] !== "audio/mpeg") {
+      throw new Error("Invalid offline audio response");
+    }
+    if (blob.size !== narration.byte_size) {
+      throw new Error("Offline audio size mismatch");
+    }
+    // An article saved while this was downloading may have taken the room.
+    if (!(await libraryHasRoom(planned.key, blob.size, byteLimit))) {
+      throw new OfflineStorageFullError();
+    }
+    const entry: OfflineEntry = {
+      key: planned.key,
+      kind: "audio",
+      cacheKey,
+      gistId: item.id,
+      revisionNumber: item.revision_number,
+      owned: false,
+      recentlyViewed: false,
+      accountRequested: true,
+      identity: narration.etag,
+      byteSize: blob.size,
+      lastPlayedAt: (await readEntry(planned.key))?.lastPlayedAt,
+      parents: [planned.parentKey],
+      rank
+    };
+    signal.throwIfAborted();
+    await writeCachedEntry(entry, blob, {
+      "Accept-Ranges": "bytes",
+      "Content-Length": String(blob.size),
+      "Content-Type": "audio/mpeg",
+      ...(etag ? { ETag: etag } : {})
+    });
   });
 }
 
@@ -991,8 +981,10 @@ async function syncNarrations(
   const storedAttempts = await readAudioAttempts();
   const attempts: Record<string, AudioAttempt> = {};
   for (const candidate of candidates) {
-    if (storedAttempts[candidate.key]) {
-      attempts[candidate.key] = storedAttempts[candidate.key];
+    const attempt = storedAttempts[candidate.key];
+    // Older clients also recorded successful saves. Retain only outstanding attempts.
+    if (attempt && saved.get(candidate.key)?.identity !== attempt.identity) {
+      attempts[candidate.key] = attempt;
     }
   }
   if (Object.keys(attempts).length !== Object.keys(storedAttempts).length) {
@@ -1017,6 +1009,10 @@ async function syncNarrations(
         attempts[key] = nextAudioAttempt(attempts[key], narration.etag, Date.now());
         await writeAudioAttempts(attempts);
         await downloadNarration(planned, rank, byteLimit, signal);
+        delete attempts[key];
+        await writeAudioAttempts(attempts);
+      } else {
+        failed = true;
       }
     } catch (error) {
       if (error instanceof DOMException && error.name === "AbortError") {
@@ -1326,8 +1322,6 @@ export async function initializeOfflineLibrary() {
     return;
   }
   const settings = await readSettings();
-  await writeSettings(settings);
-  await auditOfflineStorage();
   notifyLibraryChanged();
   if (settings.enabled) {
     void navigator.storage?.persist?.().catch(() => false);

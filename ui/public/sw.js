@@ -259,6 +259,10 @@ async function cachedAudioResponse(request) {
   if (!response) {
     return null;
   }
+  return mediaResponse(request, response);
+}
+
+async function mediaResponse(request, response) {
   const rangeHeader = request.headers.get("range");
   if (!rangeHeader && request.method === "GET") {
     return response;
@@ -286,6 +290,57 @@ async function cachedAudioResponse(request) {
       : (await response.blob()).slice(range.start, range.end + 1),
     { status: 206, headers }
   );
+}
+
+// Controlled tabs and the native media element can join a full-file fetch
+// already in progress. Ordinary media requests still stream directly.
+const audioDownloads = new Map();
+
+async function networkAudio(request) {
+  if (request.credentials === "omit" || request.headers.has("authorization") ||
+      request.headers.has("if-range") || request.headers.has("if-none-match") ||
+      request.headers.has("if-modified-since")) {
+    return fetch(request);
+  }
+  const fullDownload = request.method === "GET" && !request.headers.has("range") &&
+    request.headers.get("accept") === "audio/mpeg";
+  let download = audioDownloads.get(request.url);
+  // Native playback can stream immediately during next-track prefetch.
+  // Only an offline save takes over a simultaneous native media request.
+  if (!fullDownload && !download?.offline) return fetch(request);
+  if (!download) {
+    const controller = new AbortController();
+    const result = fetch(request, { signal: controller.signal }).then(async response => {
+      const body = response.body ? await response.blob() : null;
+      const headers = new Headers(response.headers);
+      if (body && !headers.has("content-length")) headers.set("Content-Length", String(body.size));
+      return { body, headers, status: response.status };
+    });
+    download = { controller, result, readers: 0, offline: request.headers.has("x-offline-save") };
+    audioDownloads.set(request.url, download);
+  }
+
+  download.readers++;
+  let released = false;
+  function release() {
+    if (released) return;
+    released = true;
+    if (--download.readers === 0) {
+      if (audioDownloads.get(request.url) === download) audioDownloads.delete(request.url);
+      download.controller.abort();
+    }
+  }
+  request.signal.addEventListener("abort", release, { once: true });
+  try {
+    if (request.signal.aborted) release();
+    const { body, headers, status } = await download.result;
+    request.signal.throwIfAborted();
+    const response = new Response(request.method === "HEAD" ? null : body, { headers, status });
+    return status === 200 ? mediaResponse(request, response) : response;
+  } finally {
+    request.signal.removeEventListener("abort", release);
+    release();
+  }
 }
 
 async function networkWithCachedFallback(request, cacheName, ignoreSearch = false) {
@@ -343,6 +398,11 @@ self.addEventListener("fetch", (event) => {
   const request = event.request;
   const url = new URL(request.url);
 
+  if (request.method === "POST" && url.origin === self.location.origin &&
+      (url.pathname === "/logout" || url.pathname === "/api/auth/session")) {
+    audioDownloads.clear();
+  }
+
   if (
     request.method === "GET" &&
     request.mode === "navigate" &&
@@ -369,7 +429,7 @@ self.addEventListener("fetch", (event) => {
     AUDIO_PATH_RE.test(url.pathname)
   ) {
     event.respondWith(
-      cachedAudioResponse(request).then((response) => response ?? fetch(request))
+      cachedAudioResponse(request).then((response) => response ?? networkAudio(request))
     );
     return;
   }
