@@ -1,3 +1,7 @@
+// An installed worker keeps the security policy this file was served with,
+// and browsers reinstall it only when these bytes change. Raise the revision
+// whenever the policy in proxy.ts allows a new host.
+// Policy revision: 2 (audio served from the API origin).
 const SHELL_CACHE = "waveygist-shell";
 const CONTENT_CACHE = "waveygist-content-v1";
 const AUDIO_CACHE = "waveygist-audio-v1";
