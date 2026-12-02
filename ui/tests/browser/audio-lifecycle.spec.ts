@@ -326,6 +326,36 @@ test("a dropped stream retries at the same position, and pause cancels recovery"
   } finally { release(); }
 });
 
+test("an expired native stream reopens once at the current position", async ({ page }) => {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await page.route(`**${endpoint}/audio`, async route => {
+    if (route.request().resourceType() === "fetch") await gate;
+    await fulfillAudio(route);
+  });
+  try {
+    await start(page);
+    await action(page, "seekto", { seekTime: 12 });
+    await page.clock.setFixedTime(new Date(await page.evaluate(() => Date.now() + 301_000)));
+    const element = page.locator("audio");
+    const expiredRange = () => element.evaluate((audio: HTMLAudioElement) => {
+      // Native media reports an HTTP rejection as a media error.
+      Object.defineProperty(audio, "error", { configurable: true, value: { code: 4 } });
+      audio.dispatchEvent(new Event("error"));
+      Reflect.deleteProperty(audio, "error");
+    });
+    const reopened = element.evaluate((audio: HTMLAudioElement) =>
+      new Promise<void>(resolve => audio.addEventListener("loadedmetadata", () => resolve(), { once: true }))
+    );
+    await expiredRange();
+    await reopened;
+    await expect.poll(() => element.evaluate((audio: HTMLAudioElement) => audio.currentTime)).toBeGreaterThanOrEqual(12);
+    await expect.poll(() => element.evaluate((audio: HTMLAudioElement) => audio.paused)).toBe(false);
+    await expiredRange();
+    await expect(page.getByText(/Tap play to retry/)).toBeVisible();
+  } finally { release(); }
+});
+
 test("the mini-player timeline supports touch, dragging and keyboard seeking without changing play state", async ({ page, isMobile }, testInfo) => {
   await start(page);
   const audio = page.locator("audio");

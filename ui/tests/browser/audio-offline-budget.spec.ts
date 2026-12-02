@@ -206,6 +206,26 @@ test("tabs that sync together fetch each recording once", async ({ page, context
   );
 });
 
+test("a throttled download defers the whole library across reloads", async ({ page }) => {
+  let requests = 0;
+  await page.exposeFunction("recordThrottledAudio", () => { requests++; });
+  await page.addInitScript(() => {
+    const fetchAudio = window.fetch.bind(window);
+    window.fetch = async (input, init) => {
+      if (String(input).endsWith("/narration/audio")) {
+        await (window as unknown as { recordThrottledAudio(): Promise<void> }).recordThrottledAudio();
+        return new Response(null, { status: 429, headers: { "Retry-After": "300" } });
+      }
+      return fetchAudio(input, init);
+    };
+  });
+  await page.goto("/me");
+  expect(savedRecordings(await syncSettled(page, 1))).toEqual([]);
+  await page.reload();
+  expect(savedRecordings(await syncSettled(page, 2))).toEqual([]);
+  expect(requests).toBe(1);
+});
+
 test("a failed audio save backs off across syncs", async ({ page }) => {
   await page.addInitScript(() => {
     const put = Cache.prototype.put;

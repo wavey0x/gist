@@ -18,7 +18,7 @@ type RouteProps = {
   }>;
 };
 
-async function proxyAudio(request: NextRequest, { params }: RouteProps) {
+async function redirectAudio(request: NextRequest, { params }: RouteProps) {
   const { gistId, revisionNumber } = await params;
   if (!validateGistId(gistId) || !validateRevisionNumber(revisionNumber)) {
     return NextResponse.json(
@@ -34,55 +34,35 @@ async function proxyAudio(request: NextRequest, { params }: RouteProps) {
     );
   }
 
-  const requestHeaders = new Headers({
-    Accept: "audio/mpeg",
-    Cookie: cookieHeader
-  });
-  for (const name of ["range", "if-range"]) {
-    const value = request.headers.get(name);
-    if (value) {
-      requestHeaders.set(name, value);
-    }
-  }
-  const path =
-    `/api/v1/gists/${gistId}/revisions/${revisionNumber}` +
-    "/narration/audio";
-  const backendResponse = await fetch(await apiUrl(path), {
-    cache: "no-store",
-    headers: requestHeaders,
-    method: request.method
-  });
-
-  const responseHeaders = new Headers();
-  for (const name of [
-    "accept-ranges",
-    "content-length",
-    "content-range",
-    "content-type",
-    "etag",
-    "last-modified"
-  ]) {
-    const value = backendResponse.headers.get(name);
-    if (value) {
-      responseHeaders.set(name, value);
-    }
-  }
-  responseHeaders.set("Cache-Control", "private, no-store");
-  const response = new NextResponse(
-    request.method === "HEAD" ? null : backendResponse.body,
-    {
-      headers: responseHeaders,
-      status: backendResponse.status
-    }
+  const issuer = await apiUrl(
+    `/api/v1/gists/${gistId}/revisions/${revisionNumber}/narration/audio`
   );
-  forwardBackendSetCookie(response, backendResponse);
+  const grant = await fetch(issuer, {
+    headers: { Cookie: cookieHeader },
+    method: "HEAD",
+    cache: "no-store",
+    redirect: "manual"
+  });
+  const headers = new Headers({ "Cache-Control": "private, no-store" });
+  let status = grant.status;
+  const location = grant.headers.get("location");
+  if (status === 307 && location && URL.canParse(location) &&
+      new URL(location).origin === new URL(issuer).origin) {
+    headers.set("Location", location);
+  } else if (status < 400) {
+    status = 502;
+  }
+  const retryAfter = grant.headers.get("retry-after");
+  if (retryAfter) headers.set("Retry-After", retryAfter);
+  const response = new NextResponse(null, { status, headers });
+  forwardBackendSetCookie(response, grant);
   return response;
 }
 
 export async function GET(request: NextRequest, route: RouteProps) {
-  return proxyAudio(request, route);
+  return redirectAudio(request, route);
 }
 
 export async function HEAD(request: NextRequest, route: RouteProps) {
-  return proxyAudio(request, route);
+  return redirectAudio(request, route);
 }

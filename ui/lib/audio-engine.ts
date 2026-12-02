@@ -1,7 +1,7 @@
 "use client";
 
 import { useSyncExternalStore } from "react";
-import { downloadNarrationBlob, narrationDownloadPending } from "./narration-download";
+import { audioRetryDelay, downloadNarrationBlob, narrationDownloadPending } from "./narration-download";
 import {
   getListenQueue,
   moveToFront,
@@ -84,6 +84,8 @@ let recovering = false;
 const MAX_RECOVERY_ATTEMPTS = 12;
 let copyRetryTimer: ReturnType<typeof setTimeout> | null = null;
 let copyRetryAttempts = 0;
+let streamStartedAt = 0;
+let renewedStream = false;
 const MAX_COPY_RETRIES = 8;
 // A next-track download still in flight when that track starts. The track
 // finishes it instead of starting the same download again.
@@ -482,6 +484,8 @@ function clearCopyRetry() {
 function releaseLocalCopy() {
   clearCopyRetry();
   copyRetryAttempts = 0;
+  renewedStream = false;
+  streamStartedAt = 0;
   for (const url of [localCopy.url, localCopy.pendingUrl]) {
     if (url) URL.revokeObjectURL(url);
   }
@@ -528,7 +532,8 @@ function ensureLocalCopy(download: boolean) {
       return;
     }
     localCopy.loading = null;
-    if (!blob && download && state.opened && audio && !audio.hasAttribute("src")) {
+    if (!blob && download && state.opened && audio && !audio.hasAttribute("src") && !audioRetryDelay()) {
+      streamStartedAt = Date.now();
       audio.src = track.url;
       if (playbackWanted) void playAudio();
     }
@@ -536,7 +541,7 @@ function ensureLocalCopy(download: boolean) {
       // The connection may be down or flaky. Keep trying in the background so
       // playback stops depending on the network as soon as it can.
       clearCopyRetry();
-      const delay = Math.min(30_000, 2_000 * 2 ** Math.min(copyRetryAttempts++, 4));
+      const delay = Math.max(audioRetryDelay(), Math.min(30_000, 2_000 * 2 ** Math.min(copyRetryAttempts++, 4)));
       copyRetryTimer = setTimeout(() => {
         copyRetryTimer = null;
         if (state.opened && generation === localCopy.generation) void ensureLocalCopy(true);
@@ -596,6 +601,16 @@ function handleAudioError() {
       adoptLocalCopy(true);
       return;
     }
+    // A byte range requested after link expiry may fail. Reopen the stable
+    // URL once, restoring the position on loadedmetadata.
+    if (playbackWanted && navigator.onLine && !renewedStream && streamStartedAt &&
+        Date.now() - streamStartedAt >= 300_000 && !audioRetryDelay()) {
+      renewedStream = true;
+      sourceSwap = { position: sourceSwap?.position ?? (audio.currentTime || state.currentTime) };
+      audio.src = state.track.url;
+      void playAudio();
+      return;
+    }
     if (networkInterrupted && recoveryTimer !== null) {
       // Already waiting to retry; play() rejecting and the error event both
       // report the same failure.
@@ -627,6 +642,7 @@ function handleAudioError() {
   sourceSwap = {
     position: sourceSwap?.position ?? (audio.currentTime > 0 ? audio.currentTime : state.currentTime)
   };
+  streamStartedAt = Date.now();
   audio.src = state.track.url;
   if (playbackWanted) void playAudio();
 }
@@ -672,6 +688,7 @@ async function playAudio(failureMessage = "Audio could not be played.") {
     !audio.hasAttribute("src") && state.track &&
     (handedDownload || !narrationDownloadPending(state.track.url))
   ) {
+    streamStartedAt = Date.now();
     audio.src = state.track.url;
   }
   if (audio.error) {

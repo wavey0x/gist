@@ -12,7 +12,7 @@ import {
   type AudioAttempt,
   type AudioCandidate
 } from "./offline-audio-plan";
-import { withNarrationDownload } from "./narration-download";
+import { AudioRetryAfter, withNarrationDownload } from "./narration-download";
 import { galleryOptions, prepareGalleryImages } from "../public/gallery-model.mjs";
 import { migrateSavedTables } from "../public/offline-table-migration.mjs";
 
@@ -314,13 +314,13 @@ async function readAudioAttempts() {
       }
     }
   }
-  return attempts;
+  return { attempts, retryAt: Number(value?.retryAt) || 0 };
 }
 
-async function writeAudioAttempts(attempts: Record<string, AudioAttempt>) {
+async function writeAudioAttempts(attempts: Record<string, AudioAttempt>, retryAt = 0) {
   const database = await openDatabase();
   const transaction = database.transaction("settings", "readwrite");
-  transaction.objectStore("settings").put({ key: AUDIO_ATTEMPTS_KEY, attempts });
+  transaction.objectStore("settings").put({ key: AUDIO_ATTEMPTS_KEY, attempts, retryAt });
   await transactionDone(transaction);
 }
 
@@ -978,7 +978,10 @@ async function syncNarrations(
   }
   progress.planned(pending.length);
 
-  const storedAttempts = await readAudioAttempts();
+  const { attempts: storedAttempts, retryAt } = await readAudioAttempts();
+  if (pending.length && Date.now() < retryAt) {
+    return { failed: true, storageFull: false, leftOut: leftOut.length };
+  }
   const attempts: Record<string, AudioAttempt> = {};
   for (const candidate of candidates) {
     const attempt = storedAttempts[candidate.key];
@@ -1015,6 +1018,11 @@ async function syncNarrations(
         failed = true;
       }
     } catch (error) {
+      if (error instanceof AudioRetryAfter) {
+        delete attempts[key];
+        await writeAudioAttempts(attempts, error.until);
+        return { failed: true, storageFull, leftOut: leftOut.length };
+      }
       if (error instanceof DOMException && error.name === "AbortError") {
         throw error;
       }

@@ -9,7 +9,7 @@ const audioPath = `/api/v1/gists/${offlineAudioId}/revisions/1/narration`;
 // An account whose recordings outgrow the offline storage limit. The newest
 // gist comes first and only gains its recording when a test asks for it.
 const budgetIds = [5, 1, 2, 3, 4].map((number) => `GalleryAudioBudget0${number}`);
-const budgetNarrationPath = /^\/api\/v1\/gists\/(GalleryAudioBudget0[1-5])\/revisions\/1\/narration(\/audio)?$/;
+const budgetNarrationPath = /^\/api\/v1\/gists\/(GalleryAudioBudget0[1-5])\/revisions\/1\/narration(\/file)?$/;
 const sessions = ["wg_session=audio-test", "wg_session=audio-budget"];
 let budgetNarrations = 4;
 let pendingAudio;
@@ -319,6 +319,23 @@ http
         }))
       });
     }
+    // The frontend receives a redirect. The browser reads the bytes here,
+    // on the fixture API's separate origin, just as it does in production.
+    if (url.pathname.endsWith("/narration/audio")) {
+      if (!signedIn) return respond(401, {});
+      res.writeHead(307, { location: `${origin}${url.pathname.replace(/audio$/, "file")}?ticket=fixture` });
+      return res.end();
+    }
+    if (url.pathname.endsWith("/narration/file")) {
+      if (url.searchParams.get("ticket") !== "fixture") return respond(403, {});
+      // The offline test starts its own loopback frontend on an ephemeral port.
+      if (/^http:\/\/127\.0\.0\.1:\d+$/.test(req.headers.origin ?? "")) {
+        res.setHeader("Access-Control-Allow-Origin", req.headers.origin);
+      }
+      res.setHeader("Access-Control-Allow-Headers", "Range, If-Range, X-Offline-Save");
+      res.setHeader("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
+      if (req.method === "OPTIONS") { res.writeHead(204); return res.end(); }
+    }
     const budgetNarration = budgetNarrationPath.exec(url.pathname);
     if (budgetNarration && budgetHasNarration(budgetNarration[1])) {
       const [, id, wantsAudio] = budgetNarration;
@@ -352,7 +369,7 @@ http
         audio_url: `/api/gists/${offlineAudioId}/revisions/1/narration/audio`
       });
     }
-    if (url.pathname === `${audioPath}/audio`) {
+    if (url.pathname === `${audioPath}/file`) {
       res.writeHead(200, { "content-type": "audio/mpeg", "content-length": audio.length });
       return res.end(audio);
     }
