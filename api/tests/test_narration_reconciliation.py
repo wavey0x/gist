@@ -96,7 +96,8 @@ def test_reconciliation_publishes_verified_audio_once(monkeypatch, client, app):
 
     status = client.get(f"/api/v1/gists/{gist_id}/revisions/1/narration").get_json()
     assert status["status"] == "ready"
-    response = client.get(f"/api/v1/gists/{gist_id}/revisions/1/narration/audio")
+    grant = client.get(f"/api/v1/gists/{gist_id}/revisions/1/narration/audio")
+    response = client.get(grant.headers["Location"], buffered=True)
     assert response.data == audio
     assert response.headers["X-Content-SHA256"] == sha256
     assert response.headers["X-Audio-Duration-Ms"] == "1200"

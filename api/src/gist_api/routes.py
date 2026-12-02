@@ -1,9 +1,12 @@
 import json
 import re
+from contextlib import ExitStack
 from ipaddress import ip_address
+from threading import BoundedSemaphore
 
-from flask import Blueprint, Response, current_app, jsonify, request, send_file, stream_with_context
+from flask import Blueprint, Response, current_app, jsonify, request, send_file
 
+from .audio_links import issue_audio_link, valid_audio_link
 from .auth import (
     WEB_SESSION_COOKIE_NAME,
     WEB_SESSION_TTL_DAYS,
@@ -680,11 +683,43 @@ def read_gist_revision_narration_audio(gist_id, revision_number):
     response = _validate_narration_target(gist_id, revision_number)
     if response:
         return response
-    auth, response = require_web_session()
+    auth, response = require_audio_session()
     if response:
         return response
-    if auth.audio_generation_daily_limit == 0:
-        return error_response("forbidden", "Audio access is disabled", 403)
+    link, retry_after = issue_audio_link(current_app, auth.key_id, gist_id, revision_number)
+    if link is None:
+        return "", 429, {"Retry-After": str(retry_after), "Cache-Control": "private, no-store"}
+    return "", 307, {"Location": link, "Cache-Control": "private, no-store"}
+
+
+_audio_streams = BoundedSemaphore(3)
+
+
+@gists_api.route(
+    "/api/v1/gists/<gist_id>/revisions/<revision_number>/narration/file",
+    methods=["GET", "HEAD", "OPTIONS"],
+)
+def stream_narration_file(gist_id, revision_number):
+    # A fixed allow-origin also covers cross-origin redirects whose Origin
+    # header is absent. Browsers enforce the policy; the ticket authorizes reads.
+    cors = {
+        "Access-Control-Allow-Origin": current_app.config["PUBLIC_GIST_BASE_URL"].rstrip("/"),
+        "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+        "Access-Control-Allow-Headers": "Range, If-Range, If-None-Match, X-Offline-Save",
+        "Access-Control-Expose-Headers": "Accept-Ranges, Content-Range, ETag, Retry-After",
+        "Cache-Control": "private, no-store, no-transform",
+    }
+    if request.method == "OPTIONS":
+        return "", 204, cors
+    if _validate_narration_target(gist_id, revision_number) or not valid_audio_link(
+        current_app, gist_id, revision_number, request.args.get("ticket")
+    ):
+        return "", 403, cors
+    if not _audio_streams.acquire(blocking=False):
+        return "", 503, {**cors, "Retry-After": "5"}
+
+    cleanup = ExitStack()
+    cleanup.callback(_audio_streams.release)
     try:
         forwarded = {
             name: request.headers[name]
@@ -698,6 +733,7 @@ def read_gist_revision_narration_audio(gist_id, revision_number):
             method=request.method,
             headers=forwarded,
         )
+        cleanup.callback(upstream.close)
         response_headers = {
             name: value
             for name in ("Accept-Ranges", "Content-Length", "Content-Range", "ETag")
@@ -708,29 +744,19 @@ def read_gist_revision_narration_audio(gist_id, revision_number):
         response_headers["X-Audio-Duration-Ms"] = str(metadata["duration_ms"])
         response_headers["X-Engine-Fingerprint"] = metadata["engine_fingerprint"]
         response_headers.setdefault("ETag", f'"{metadata["audio_sha256"]}"')
-        if request.method == "HEAD" or upstream.status_code in {304, 416}:
-            upstream.close()
-            body = b""
-        else:
-            def body():
-                try:
-                    yield from upstream.iter_content(chunk_size=64 * 1024)
-                finally:
-                    upstream.close()
-
-            body = stream_with_context(body())
-        response = Response(
-            body,
-            status=upstream.status_code,
-            direct_passthrough=True,
+        body = None if request.method == "HEAD" or upstream.status_code in {304, 416} else (
+            upstream.iter_content(chunk_size=64 * 1024)
         )
-        for name, value in response_headers.items():
-            response.headers[name] = value
-        response.headers["Cache-Control"] = "private, no-store, no-transform"
-        response.headers["X-Content-Type-Options"] = "nosniff"
+        response = Response(body, status=upstream.status_code, headers={**cors, **response_headers})
+        # WSGI closes the response on completion or client disconnect.
+        response.call_on_close(cleanup.pop_all().close)
         return response
     except GistError as error:
-        return error_response(error.code, error.message, error.status)
+        response, status = error_response(error.code, error.message, error.status)
+        response.headers.update(cors)
+        return response, status
+    finally:
+        cleanup.close()
 
 
 @gists_api.route("/api/v1/gists/<gist_id>", methods=["PATCH"])

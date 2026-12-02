@@ -264,17 +264,37 @@ def test_ready_audio_supports_head_and_byte_ranges(monkeypatch, client, app):
         "retryable": False,
         "audio_url": f"/api/gists/{gist_id}/revisions/1/narration/audio",
     }
-    audio_url = f"{path}/audio"
+    grant = client.get(f"{path}/audio")
+    assert grant.status_code == 307
+    audio_url = grant.headers["Location"]
+    assert audio_url.startswith(f"https://api.example.com{path}/file?ticket=")
+    client = app.test_client()  # Delivery uses the grant alone.
+    assert client.get(f"{path}/file").status_code == 403
+    assert client.get(audio_url.replace("/revisions/1/", "/revisions/2/")).status_code == 403
+    assert client.options(audio_url).headers["Access-Control-Allow-Origin"] == "https://gist.example.com"
     head = client.head(audio_url)
     assert head.status_code == 200
     assert head.headers["Content-Length"] == str(len(audio))
     assert head.headers["Cache-Control"] == "private, no-store, no-transform"
+    head.close()
     partial = client.get(audio_url, headers={"Range": "bytes=3-9"})
     assert partial.status_code == 206
     assert partial.data == audio[3:10]
     assert partial.headers["Content-Range"] == f"bytes 3-9/{len(audio)}"
+    partial.close()
     invalid = client.get(audio_url, headers={"Range": "bytes=999-"})
     assert invalid.status_code == 416
+    invalid.close()
+    streams = [client.get(audio_url, buffered=False) for _ in range(3)]
+    try:
+        assert all(r.status_code == 200 for r in streams)
+        busy = client.get(audio_url)
+        assert busy.status_code == 503 and int(busy.headers["Retry-After"]) > 0
+    finally:
+        for stream in streams:
+            stream.close()
+    with client.get(audio_url) as recovered:
+        assert recovered.data == audio
 
 
 def test_failed_job_has_one_explicit_retry(client, app):
@@ -358,3 +378,30 @@ def test_new_source_render_replaces_the_single_narration_identity(client, app):
         ).fetchone()[0]
     assert len(rows) == 1
     assert cleanup_count == 1
+
+
+def test_audio_grants_are_limited_per_account_and_expire(client, app, monkeypatch):
+    from gist_api import audio_links
+
+    key = make_key(app)
+    _login(client, key)
+    gist_id = _create_markdown_gist(client, key)
+    key_id = _auth(app, key).key_id
+    app.config["AUDIO_LINKS_PER_HOUR"] = 2
+    clock = 1_800_000_000
+    monkeypatch.setattr(audio_links.time, "time", lambda: clock)
+    path = f"{_narration_path(gist_id)}/audio"
+    # Each request uses its own SQLite connection, as independent workers do.
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        grants = list(pool.map(lambda _: audio_links.issue_audio_link(app, key_id, gist_id, "1"), range(4)))
+    assert sum(link is not None for link, _ in grants) == 2
+    response = client.get(path)
+    assert response.status_code == 429
+    assert int(response.headers["Retry-After"]) == 3600
+    ticket = next(link for link, _ in grants if link).split("ticket=")[1]
+    assert audio_links.valid_audio_link(app, gist_id, "1", ticket)
+    assert not audio_links.valid_audio_link(app, gist_id, "2", ticket)
+    clock += 300
+    assert not audio_links.valid_audio_link(app, gist_id, "1", ticket)
+    clock += 3300
+    assert client.head(path).status_code == 307

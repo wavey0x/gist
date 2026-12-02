@@ -68,6 +68,12 @@ uv run admin keys audio-limit <key_prefix_or_id> unlimited
 uv run admin keys audio-limit <key_prefix_or_id> 0
 ```
 
+The authenticated audio endpoint issues a five-minute redirect for GET or HEAD.
+The signed delivery URL supports byte ranges. Treat the URL as a bearer
+credential and redact its `ticket` query parameter and redirect Location from
+logs. Link issuance is limited by `AUDIO_LINKS_PER_HOUR` (default 180), and
+each worker serves up to three concurrent audio streams.
+
 Configure `NARRATION_SERVICE_ORIGIN` with the service's HTTPS base path and
 `NARRATION_SERVICE_TOKEN` with Wavey Gist's tenant credential. The API sends
 only final normalized plaintext, its SHA-256, and a random job UUID. It does

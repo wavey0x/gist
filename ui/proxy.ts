@@ -1,8 +1,10 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { resolveApiBaseUrl } from "./lib/api-base";
 
 export function proxy(request: NextRequest) {
   const isDevelopment = process.env.NODE_ENV === "development";
   const nonce = Buffer.from(crypto.randomUUID()).toString("base64");
+  const audioOrigin = new URL(resolveApiBaseUrl()).origin;
   const csp = [
     "default-src 'none'",
     "base-uri 'none'",
@@ -10,7 +12,7 @@ export function proxy(request: NextRequest) {
     "frame-ancestors 'none'",
     "img-src 'self' https: data:",
     "font-src 'self' data:",
-    "media-src 'self' blob:",
+    `media-src 'self' blob: ${audioOrigin}`,
     "manifest-src 'self'",
     "worker-src 'self'",
     `style-src 'self' 'nonce-${nonce}'`,
@@ -18,7 +20,7 @@ export function proxy(request: NextRequest) {
     "style-src-attr 'unsafe-inline'",
     `script-src 'self' 'nonce-${nonce}'${isDevelopment ? " 'unsafe-eval'" : ""}`,
     // Map tiles, styles and fonts (components/MapRenderer.tsx).
-    `connect-src 'self' https://tiles.openfreemap.org${isDevelopment ? " ws:" : ""}`
+    `connect-src 'self' ${audioOrigin} https://tiles.openfreemap.org${isDevelopment ? " ws:" : ""}`
   ].join("; ");
 
   const requestHeaders = new Headers(request.headers);

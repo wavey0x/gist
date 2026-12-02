@@ -47,6 +47,7 @@ def load_settings():
             "GIST_NARRATION_TEXT_LIMIT_CHARS",
             100000,
         ),
+        "AUDIO_LINKS_PER_HOUR": _int_env("AUDIO_LINKS_PER_HOUR", 180),
         "NARRATION_SERVICE_ORIGIN": os.getenv("NARRATION_SERVICE_ORIGIN"),
         "NARRATION_SERVICE_TOKEN": os.getenv("NARRATION_SERVICE_TOKEN"),
         "IMAGE_STORAGE_LIMIT_BYTES": _int_env(

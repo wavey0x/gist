@@ -232,8 +232,9 @@ Logged-in accounts can request MP3 audio for an immutable Markdown revision.
 Wavey Gist derives final plaintext and submits it to the private narration
 service, which owns canonical publication and storage. The push worker performs
 bounded status reconciliation, deletion delivery, and ready notifications.
-Authenticated audio routes stream from the service with range support; Wavey
-Gist stores only job identity and integrity metadata.
+The authenticated playback URL redirects to a five-minute link on the public
+API. Browsers stream or save the MP3 directly from that origin with byte-range
+support. Offline libraries use the stable playback URL as their cache key.
 
 ## Configuration
 
@@ -252,6 +253,7 @@ Backend environment variables:
 | `GIST_IMAGE_MAX_PER_REQUEST` | `10` | Maximum images accepted in one multipart request. |
 | `GIST_NARRATION_FILE_LIMIT_BYTES` | `134217728` | Maximum size for one narration MP3. |
 | `GIST_NARRATION_TEXT_LIMIT_CHARS` | `100000` | Maximum normalized narration characters. |
+| `AUDIO_LINKS_PER_HOUR` | 180 | Maximum playback links issued per account in a UTC clock hour. |
 | `NARRATION_SERVICE_ORIGIN` | required by the worker | HTTPS origin of the private narration service. |
 | `NARRATION_SERVICE_TOKEN` | required by the worker | Raw Wavey Gist tenant credential for the narration service. |
 | `MAX_MULTIPART_REQUEST_BYTES` | text plus image upload limits | Maximum multipart request body size accepted by Flask. |
