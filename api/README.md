@@ -81,15 +81,81 @@ not send gist URLs, user identity, browser credentials, callbacks, or push
 subscriptions.
 
 The default limits are 100,000 extracted narration characters and 128 MiB per
-MP3. Canonical files remain private in the narration service and are streamed
-only through the session-authenticated revision route with byte-range support
-and an exact SHA-256 ETag. Deletion delivery is idempotent.
+MP3. Canonical files remain private in the narration service. Browsers reach
+them only through a signed `narration/file` link minted by the authenticated
+audio route; it supports byte ranges and an exact SHA-256 ETag. Deletion
+delivery is idempotent.
 
 Run the service with `umask 077` so the SQLite database and WAL files are not
 readable by other local users. If a reverse proxy fronts the API, configure it
 to append or overwrite `X-Forwarded-For`; the app trusts forwarded client IPs
 only from loopback proxy remotes and uses the rightmost valid forwarded IP for
 rate limits.
+
+## Configuration
+
+All settings are environment variables; see [.env.example](.env.example).
+
+| Name | Default | Description |
+| --- | --- | --- |
+| `SQLITE_DB_PATH` | required | Dedicated SQLite database path. |
+| `PUBLIC_GIST_BASE_URL` | deployment-specific | Public frontend URL used in API responses. |
+| `PUBLIC_API_BASE_URL` | `http://localhost:3001` | Public backend URL for avatar, image, and audio links. Must not be localhost when the frontend is public. |
+| `AVATAR_STORAGE_DIR` | `avatars/` beside the database | Avatar images saved by the admin CLI. |
+| `GIST_IMAGE_STORAGE_DIR` | `images/` beside the database | Uploaded gist images. |
+| `GIST_IMAGE_STORAGE_LIMIT_BYTES` | `5368709120` | Global image storage cap. |
+| `GIST_IMAGE_MAX_BYTES` | `20971520` | Maximum size of one image. |
+| `GIST_IMAGE_MAX_DIMENSION` | `4096` | Maximum image width or height. |
+| `GIST_IMAGE_MAX_PER_REQUEST` | `10` | Maximum images in one multipart request. |
+| `MAX_GIST_TEXT_BYTES` | `1048576` | Maximum UTF-8 bytes across a snapshot. |
+| `MAX_GIST_FILES` | `32` | Maximum files in a snapshot. |
+| `MAX_REQUEST_BYTES` | `MAX_GIST_TEXT_BYTES + 65536` | Maximum JSON body or multipart `payload` field. |
+| `MAX_MULTIPART_REQUEST_BYTES` | text plus image limits | Maximum multipart request body. |
+| `GIST_EXTERNAL_ID_LENGTH` | `16` | Length of new gist IDs (16–64). |
+| `SQLITE_BUSY_TIMEOUT_MS` | `5000` | SQLite busy timeout. |
+| `API_WRITE_LIMIT_PER_24H` | `150` | Writes per key and source IP. |
+| `API_AUTH_FAILURE_LIMIT_PER_MINUTE` | `20` | Auth failures per source IP. |
+| `GIST_HIGHLIGHT_TIMEOUT_SECONDS` | `8` | Syntax-highlighting budget per snapshot. |
+| `GIST_MAX_HIGHLIGHT_BLOCK_BYTES` | `204800` | Maximum bytes in one highlighted block. |
+| `GIST_MAX_HIGHLIGHT_BLOCKS` | `64` | Maximum highlighted blocks per render. |
+| `GIST_MAX_HIGHLIGHT_TOTAL_BYTES` | `524288` | Maximum highlighted bytes per render. |
+| `GIST_NODE_BIN` | `node` on `PATH` | Node binary for the highlighter. |
+| `NARRATION_SERVICE_ORIGIN` | required for audio | HTTPS origin of the narration service. |
+| `NARRATION_SERVICE_TOKEN` | required for audio | Tenant credential for the narration service. |
+| `GIST_NARRATION_TEXT_LIMIT_CHARS` | `100000` | Maximum narration characters. |
+| `GIST_NARRATION_FILE_LIMIT_BYTES` | `134217728` | Maximum size of one narration MP3. |
+| `AUDIO_LINKS_PER_HOUR` | `180` | Playback links per account per UTC hour. |
+| `WEB_PUSH_VAPID_PUBLIC_KEY` | unset | Enables Web Push. |
+| `WEB_PUSH_VAPID_PRIVATE_KEY_FILE` | unset | Worker-only VAPID private key file. |
+| `WEB_PUSH_VAPID_SUBJECT` | unset | Worker-only `mailto:` or HTTPS subject. |
+| `WEB_PUSH_ALLOWED_ENDPOINT_HOSTS` | major push services | Comma-separated push endpoint hosts. |
+
+## Routes
+
+Public routes need no auth; anyone with a gist ID can read it:
+
+```text
+GET    /api/v1/healthz
+GET    /api/v1/gists/{gist_id}/render
+GET    /api/v1/gists/{gist_id}/revisions/{revision_number}/render
+GET    /api/v1/images/{image_id}
+GET    /api/v1/avatars/{filename}
+GET    /api/v1/gists/{gist_id}/revisions/{revision_number}/narration/file?ticket=…
+```
+
+Bearer-authenticated routes (`Authorization: Bearer <api_key>`):
+
+```text
+GET    /api/v1/gists
+POST   /api/v1/gists
+GET    /api/v1/gists/{gist_id}
+PATCH  /api/v1/gists/{gist_id}
+DELETE /api/v1/gists/{gist_id}
+POST   /api/v1/images
+```
+
+Session routes are listed under [Auth Routes](#auth-routes). Mutating routes
+return `404` for gists the key does not own.
 
 ## Migrations
 
