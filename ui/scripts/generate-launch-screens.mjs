@@ -22,8 +22,16 @@ if (!colors.light || !colors.dark || !screens.length) {
   throw new Error("Could not read the theme colors or launch screen sizes.");
 }
 
+// 11/16 of the 512 icon keeps every pixel-art cell exactly 11 pixels wide.
+// Rounded like a home-screen icon so the tile sits cleanly on either theme.
+const iconSize = 352;
+const corners = Buffer.from(
+  `<svg width="${iconSize}" height="${iconSize}"><rect width="${iconSize}" height="${iconSize}" rx="${iconSize * 0.225}"/></svg>`
+);
 const icon = await sharp(fileURLToPath(new URL("public/icons/icon-512.png", root)))
-  .resize(360, 360)
+  .resize(iconSize, iconSize, { kernel: "nearest" })
+  .composite([{ input: corners, blend: "dest-in" }])
+  .png()
   .toBuffer();
 for (const [width, height] of screens) {
   for (const [scheme, background] of Object.entries(colors)) {
