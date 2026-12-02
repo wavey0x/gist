@@ -25,6 +25,7 @@ const EMPTY_SUMMARY: OfflineLibrarySummary = {
   completed: 0,
   total: 0,
   storageFull: false,
+  audioLeftOut: 0,
   error: null
 };
 
@@ -87,8 +88,12 @@ function statusText(summary: OfflineLibrarySummary) {
   if (summary.storageFull && summary.targetCount > summary.availableCount) {
     return `${summary.availableCount} of ${summary.targetCount} available · Storage limit reached`;
   }
+  const available = `${summary.availableCount} ${summary.availableCount === 1 ? "gist" : "gists"} available`;
+  if (summary.audioLeftOut > 0) {
+    return `${available} · ${summary.audioLeftOut} ${summary.audioLeftOut === 1 ? "recording" : "recordings"} over the storage limit`;
+  }
   const updated = relativeUpdated(summary.lastReconciledAt);
-  return `${summary.availableCount} ${summary.availableCount === 1 ? "gist" : "gists"} available${updated ? ` · ${updated}` : ""}`;
+  return `${available}${updated ? ` · ${updated}` : ""}`;
 }
 
 export function OfflineLibrarySettings() {

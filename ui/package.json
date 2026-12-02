@@ -7,7 +7,7 @@
     "dev": "node scripts/prepare-gallery-assets.mjs && next dev",
     "build": "node scripts/prepare-gallery-assets.mjs && next build",
     "start": "next start",
-    "test:offline": "node --test tests/offline.test.mjs",
+    "test:offline": "node --test tests/offline.test.mjs tests/offline-audio-plan.test.mjs",
     "test:mermaid": "node --test tests/mermaid-theme.test.mjs",
     "typecheck": "tsc --noEmit",
     "test:gallery": "node --test tests/gallery.test.mjs",

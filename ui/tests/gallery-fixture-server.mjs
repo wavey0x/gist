@@ -6,6 +6,15 @@ const origin = "http://127.0.0.1:4311";
 const audio = readFileSync(new URL("./fixtures/silence.mp3", import.meta.url));
 const offlineAudioId = "GalleryAudioOffline01";
 const audioPath = `/api/v1/gists/${offlineAudioId}/revisions/1/narration`;
+// An account whose recordings outgrow the offline storage limit. The newest
+// gist comes first and only gains its recording when a test asks for it.
+const budgetIds = [5, 1, 2, 3, 4].map((number) => `GalleryAudioBudget0${number}`);
+const budgetNarrationPath = /^\/api\/v1\/gists\/(GalleryAudioBudget0[1-5])\/revisions\/1\/narration(\/audio)?$/;
+const sessions = ["wg_session=audio-test", "wg_session=audio-budget"];
+let budgetNarrations = 4;
+let audioStats = { manifests: 0, lastManifestAt: null, downloads: {} };
+const budgetHasNarration = (id) =>
+  budgetNarrations === 5 || id !== budgetIds[0];
 const image = (number) =>
   `${origin}/api/v1/images/img_${String(number).padStart(16, "0")}`;
 const mark = (
@@ -256,22 +265,63 @@ http
       res.end(JSON.stringify(value));
     };
     if (url.pathname === "/health") return respond(200, { ok: true });
-    if (url.pathname === "/api/v1/me/notification-settings" && req.headers.cookie === "wg_session=audio-test") {
+    const signedIn = sessions.includes(req.headers.cookie);
+    if (url.pathname === "/audio-budget/reset") {
+      budgetNarrations = Number(url.searchParams.get("narrations") || 4);
+      audioStats = { manifests: 0, lastManifestAt: null, downloads: {} };
+      return respond(200, { ok: true });
+    }
+    if (url.pathname === "/audio-budget/narrations") {
+      budgetNarrations = Number(url.searchParams.get("count"));
+      return respond(200, { ok: true });
+    }
+    if (url.pathname === "/audio-budget/stats") return respond(200, audioStats);
+    if (url.pathname === "/api/v1/me/notification-settings" && signedIn) {
       return respond(200, { available: false, new_gist: false, edited_gist: false });
     }
-    if (url.pathname === "/api/v1/auth/session" && req.headers.cookie === "wg_session=audio-test") {
+    if (url.pathname === "/api/v1/auth/session" && signedIn) {
       return respond(200, {
         name: "Audio Test", key: "test-key", key_prefix: "test",
         can_generate_audio: true
       });
     }
-    if (url.pathname === "/api/v1/me/gists" && req.headers.cookie === "wg_session=audio-test") {
+    if (url.pathname === "/api/v1/me/gists" && signedIn) {
       return respond(200, {
         query: null,
         gists: [],
         pagination: { limit: 20, offset: 0, total: 0, next_offset: null },
         stats: { gist_count: 0, revision_count: 0, last_updated_at: null }
       });
+    }
+    if (url.pathname === "/api/v1/me/offline-manifest" && req.headers.cookie === "wg_session=audio-budget") {
+      audioStats.manifests += 1;
+      audioStats.lastManifestAt = new Date().toISOString();
+      return respond(200, {
+        account_marker: "e".repeat(64), generated_at: audioStats.lastManifestAt,
+        gists: budgetIds.map((id) => ({
+          id, revision_number: 1, owned: true,
+          snapshot_sha256: "a".repeat(64), display_title: "Audio article",
+          author_name: "Field Notes", updated_at: "2026-09-02T12:00:00Z",
+          narration: budgetHasNarration(id)
+            ? { etag: "d".repeat(64), byte_size: audio.length }
+            : null
+        }))
+      });
+    }
+    const budgetNarration = budgetNarrationPath.exec(url.pathname);
+    if (budgetNarration && budgetHasNarration(budgetNarration[1])) {
+      const [, id, wantsAudio] = budgetNarration;
+      if (!wantsAudio) {
+        return respond(200, {
+          status: "ready", retryable: false,
+          audio_url: `/api/gists/${id}/revisions/1/narration/audio`
+        });
+      }
+      if (req.method === "GET" && !req.headers.range) {
+        audioStats.downloads[id] = (audioStats.downloads[id] ?? 0) + 1;
+      }
+      res.writeHead(200, { "content-type": "audio/mpeg", "content-length": audio.length });
+      return res.end(req.method === "HEAD" ? undefined : audio);
     }
     if (url.pathname === "/api/v1/me/offline-manifest" && req.headers.cookie === "wg_session=audio-test") {
       return respond(200, {

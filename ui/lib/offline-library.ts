@@ -5,6 +5,13 @@ import {
   validateGistId,
   type PublicGistPayload
 } from "./gists";
+import {
+  audioAttemptAllowed,
+  nextAudioAttempt,
+  planSavedAudio,
+  type AudioAttempt,
+  type AudioCandidate
+} from "./offline-audio-plan";
 import { galleryOptions, prepareGalleryImages } from "../public/gallery-model.mjs";
 import { migrateSavedTables } from "../public/offline-table-migration.mjs";
 
@@ -24,6 +31,8 @@ export const OFFLINE_BYTE_LIMITS = [
 export const DEFAULT_OFFLINE_BYTE_LIMIT = OFFLINE_BYTE_LIMITS[1];
 
 const SETTINGS_KEY = "library";
+const AUDIO_ATTEMPTS_KEY = "audio-attempts";
+const SYNC_LOCK = "waveygist:offline-sync";
 const STALE_RECONCILIATION_MS = 5 * 60 * 1000;
 const SHA256_RE = /^[a-f0-9]{64}$/;
 
@@ -57,6 +66,8 @@ export type OfflineEntry = {
   lastPlayedAt?: string;
   parents?: string[];
   imageIds?: string[];
+  // A recording's place in the saved set; the highest number is dropped first.
+  rank?: number;
 };
 
 export type OfflineLibrarySummary = {
@@ -71,6 +82,7 @@ export type OfflineLibrarySummary = {
   completed: number;
   total: number;
   storageFull: boolean;
+  audioLeftOut: number;
   error: "update" | "clear" | null;
 };
 
@@ -102,6 +114,8 @@ type RuntimeState = {
   completed: number;
   total: number;
   storageFull: boolean;
+  // Recordings the storage limit has no room for.
+  audioLeftOut: number;
   error: "update" | "clear" | null;
 };
 
@@ -110,6 +124,7 @@ const runtimeState: RuntimeState = {
   completed: 0,
   total: 0,
   storageFull: false,
+  audioLeftOut: 0,
   error: null
 };
 
@@ -273,6 +288,48 @@ async function clearEntryRows() {
   await transactionDone(transaction);
 }
 
+async function readAudioAttempts() {
+  const database = await openDatabase();
+  const transaction = database.transaction("settings", "readonly");
+  const value = await requestValue(
+    transaction.objectStore("settings").get(AUDIO_ATTEMPTS_KEY)
+  );
+  await transactionDone(transaction);
+  const stored = (value as { attempts?: unknown } | undefined)?.attempts;
+  const attempts: Record<string, AudioAttempt> = {};
+  if (stored && typeof stored === "object") {
+    for (const [key, attempt] of Object.entries(
+      stored as Record<string, Partial<AudioAttempt> | null>
+    )) {
+      if (
+        attempt &&
+        typeof attempt.identity === "string" &&
+        typeof attempt.count === "number" &&
+        Number.isInteger(attempt.count) &&
+        attempt.count > 0 &&
+        typeof attempt.lastAt === "number"
+      ) {
+        attempts[key] = attempt as AudioAttempt;
+      }
+    }
+  }
+  return attempts;
+}
+
+async function writeAudioAttempts(attempts: Record<string, AudioAttempt>) {
+  const database = await openDatabase();
+  const transaction = database.transaction("settings", "readwrite");
+  transaction.objectStore("settings").put({ key: AUDIO_ATTEMPTS_KEY, attempts });
+  await transactionDone(transaction);
+}
+
+async function clearAudioAttempts() {
+  const database = await openDatabase();
+  const transaction = database.transaction("settings", "readwrite");
+  transaction.objectStore("settings").delete(AUDIO_ATTEMPTS_KEY);
+  await transactionDone(transaction);
+}
+
 function notifyLibraryChanged() {
   if (typeof window !== "undefined") {
     window.dispatchEvent(new Event(OFFLINE_LIBRARY_EVENT));
@@ -350,6 +407,23 @@ function entryAge(entry: OfflineEntry) {
   return Number.isNaN(parsed) ? 0 : parsed;
 }
 
+// Lowest priority first. Recordings go in the reverse of the order the sync
+// keeps them in, so making room removes what the next sync would drop anyway.
+function compareEviction(left: OfflineEntry, right: OfflineEntry) {
+  const priority = entryPriority(left) - entryPriority(right);
+  if (priority !== 0) {
+    return priority;
+  }
+  if (left.kind === "audio") {
+    const leftRank = left.rank ?? Number.MAX_SAFE_INTEGER;
+    const rightRank = right.rank ?? Number.MAX_SAFE_INTEGER;
+    if (leftRank !== rightRank) {
+      return rightRank - leftRank;
+    }
+  }
+  return entryAge(left) - entryAge(right);
+}
+
 async function deleteEntry(entry: OfflineEntry) {
   const cache = await caches.open(cacheNameForEntry(entry));
   await cache.delete(entry.cacheKey);
@@ -392,11 +466,7 @@ async function ensureCapacity(
       (entry) =>
         entry.key !== incomingKey && entryPriority(entry) <= incomingPriority
     )
-    .sort(
-      (left, right) =>
-        entryPriority(left) - entryPriority(right) ||
-        entryAge(left) - entryAge(right)
-  );
+    .sort(compareEviction);
   for (const candidate of candidates) {
     const current = await readEntry(candidate.key);
     if (current) {
@@ -767,29 +837,47 @@ async function fetchAndStoreManifestGist(
   );
 }
 
-async function cacheNarration(
-  item: ManifestGist,
+type PlannedNarration = AudioCandidate & {
+  item: ManifestGist;
+  narration: ManifestNarration;
+  parentKey: string;
+};
+
+type NarrationSyncProgress = {
+  planned: (downloads: number) => void;
+  fetched: () => void;
+};
+
+async function libraryHasRoom(entryKey: string, byteSize: number, byteLimit: number) {
+  const used = (await readEntries()).reduce(
+    (total, entry) => total + (entry.key === entryKey ? 0 : entry.byteSize),
+    0
+  );
+  return used + byteSize <= byteLimit;
+}
+
+async function deviceHasRoom(byteSize: number) {
+  try {
+    const estimate = await navigator.storage?.estimate?.();
+    if (
+      typeof estimate?.quota !== "number" ||
+      typeof estimate.usage !== "number"
+    ) {
+      return true;
+    }
+    return estimate.quota - estimate.usage > byteSize;
+  } catch {
+    return true;
+  }
+}
+
+async function downloadNarration(
+  planned: PlannedNarration,
+  rank: number,
   byteLimit: number,
   signal: AbortSignal
 ) {
-  signal.throwIfAborted();
-  if (!item.narration) {
-    return;
-  }
-  const parentKey = gistEntryKey(item.id, item.revision_number);
-  if (!(await readEntry(parentKey))) {
-    return;
-  }
-  const entryKey = audioEntryKey(item.id, item.revision_number);
-  const existing = await readEntry(entryKey);
-  if (
-    existing?.identity === item.narration.etag &&
-    existing.byteSize === item.narration.byte_size
-  ) {
-    await writeEntry({ ...existing, accountRequested: true, parents: [parentKey] });
-    return;
-  }
-
+  const { item, narration } = planned;
   const cacheKey = audioCacheKey(item.id, item.revision_number);
   const response = await fetch(cacheKey, {
     cache: "no-store",
@@ -806,11 +894,15 @@ async function cacheNarration(
   }
   const bytes = await response.arrayBuffer();
   signal.throwIfAborted();
-  if (bytes.byteLength !== item.narration.byte_size) {
+  if (bytes.byteLength !== narration.byte_size) {
     throw new Error("Offline audio size mismatch");
   }
+  // An article saved while this was downloading may have taken the room.
+  if (!(await libraryHasRoom(planned.key, bytes.byteLength, byteLimit))) {
+    throw new OfflineStorageFullError();
+  }
   const entry: OfflineEntry = {
-    key: entryKey,
+    key: planned.key,
     kind: "audio",
     cacheKey,
     gistId: item.id,
@@ -818,17 +910,12 @@ async function cacheNarration(
     owned: false,
     recentlyViewed: false,
     accountRequested: true,
-    identity: item.narration.etag,
+    identity: narration.etag,
     byteSize: bytes.byteLength,
-    lastPlayedAt: existing?.lastPlayedAt,
-    parents: [parentKey]
+    lastPlayedAt: (await readEntry(planned.key))?.lastPlayedAt,
+    parents: [planned.parentKey],
+    rank
   };
-  await ensureCapacity(
-    entry.byteSize,
-    entry.key,
-    entryPriority(entry),
-    byteLimit
-  );
   await writeCachedEntry(entry, bytes, {
     "Accept-Ranges": "bytes",
     "Content-Length": String(bytes.byteLength),
@@ -837,6 +924,113 @@ async function cacheNarration(
       ? { ETag: response.headers.get("etag") as string }
       : {})
   });
+}
+
+// Recordings never make room for one another. The set that fits is chosen
+// from the manifest's sizes first; only then are missing recordings fetched.
+async function syncNarrations(
+  manifest: OfflineManifest,
+  byteLimit: number,
+  signal: AbortSignal,
+  progress: NarrationSyncProgress
+) {
+  const entries = await readEntries();
+  const saved = new Map(entries.map((entry) => [entry.key, entry]));
+  const candidates: PlannedNarration[] = [];
+  for (const item of manifest.gists) {
+    const parentKey = gistEntryKey(item.id, item.revision_number);
+    if (!item.narration || !saved.has(parentKey)) {
+      continue;
+    }
+    candidates.push({
+      key: audioEntryKey(item.id, item.revision_number),
+      byteSize: item.narration.byte_size,
+      item,
+      narration: item.narration,
+      parentKey
+    });
+  }
+  const otherBytes = entries.reduce(
+    (total, entry) => total + (entry.kind === "audio" ? 0 : entry.byteSize),
+    0
+  );
+  const { keep, leftOut } = planSavedAudio(candidates, byteLimit - otherBytes);
+
+  const kept = new Set(keep.map((planned) => planned.key));
+  for (const entry of entries) {
+    if (entry.kind === "audio" && !kept.has(entry.key)) {
+      await deleteEntry(entry);
+    }
+  }
+
+  const pending: { planned: PlannedNarration; rank: number }[] = [];
+  for (const [rank, planned] of keep.entries()) {
+    signal.throwIfAborted();
+    const existing = await readEntry(planned.key);
+    if (
+      existing?.identity !== planned.narration.etag ||
+      existing.byteSize !== planned.narration.byte_size
+    ) {
+      pending.push({ planned, rank });
+    } else if (
+      existing.rank !== rank ||
+      !existing.accountRequested ||
+      existing.parents?.length !== 1 ||
+      existing.parents[0] !== planned.parentKey
+    ) {
+      await writeEntry({
+        ...existing,
+        accountRequested: true,
+        parents: [planned.parentKey],
+        rank
+      });
+    }
+  }
+  progress.planned(pending.length);
+
+  const storedAttempts = await readAudioAttempts();
+  const attempts: Record<string, AudioAttempt> = {};
+  for (const candidate of candidates) {
+    if (storedAttempts[candidate.key]) {
+      attempts[candidate.key] = storedAttempts[candidate.key];
+    }
+  }
+  if (Object.keys(attempts).length !== Object.keys(storedAttempts).length) {
+    await writeAudioAttempts(attempts);
+  }
+
+  let failed = false;
+  let storageFull = false;
+  for (const { planned, rank } of pending) {
+    signal.throwIfAborted();
+    const { key, narration } = planned;
+    try {
+      // A recording fetched recently waits before it is fetched again, so no
+      // fault in saving it can turn every sync into another download.
+      if (audioAttemptAllowed(attempts[key], narration.etag, Date.now())) {
+        if (
+          !(await libraryHasRoom(key, narration.byte_size, byteLimit)) ||
+          !(await deviceHasRoom(narration.byte_size))
+        ) {
+          throw new OfflineStorageFullError();
+        }
+        attempts[key] = nextAudioAttempt(attempts[key], narration.etag, Date.now());
+        await writeAudioAttempts(attempts);
+        await downloadNarration(planned, rank, byteLimit, signal);
+      }
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "AbortError") {
+        throw error;
+      }
+      if (error instanceof OfflineStorageFullError) {
+        storageFull = true;
+      } else {
+        failed = true;
+      }
+    }
+    progress.fetched();
+  }
+  return { failed, storageFull, leftOut: leftOut.length };
 }
 
 async function auditOfflineStorage() {
@@ -885,6 +1079,7 @@ async function clearAccountScopedEntries() {
       await deleteEntry(entry);
     }
   }
+  await clearAudioAttempts();
   const settings = await readSettings();
   await writeSettings({ ...settings, accountMarker: null, targetCount: 0 });
 }
@@ -893,18 +1088,8 @@ async function removeSupersededAccountEntries(manifest: OfflineManifest) {
   const desiredGists = new Set(
     manifest.gists.map((item) => gistEntryKey(item.id, item.revision_number))
   );
-  const desiredAudio = new Set(
-    manifest.gists
-      .filter((item) => item.narration)
-      .map((item) => audioEntryKey(item.id, item.revision_number))
-  );
+  // Recordings are settled afterwards, by syncNarrations.
   for (const entry of await readEntries()) {
-    if (entry.kind === "audio" && entry.accountRequested) {
-      if (!desiredAudio.has(entry.key)) {
-        await deleteEntry(entry);
-      }
-      continue;
-    }
     if (
       entry.kind !== "gist" ||
       (!entry.owned && !entry.accountRequested) ||
@@ -981,6 +1166,7 @@ async function performReconciliation(signal: AbortSignal) {
     markConnectivity(true);
     if (response.status === 401) {
       await clearAccountScopedEntries();
+      runtimeState.audioLeftOut = 0;
       await refreshIncompleteSavedGists(settings.byteLimit, signal);
       await writeSettings({
         ...(await readSettings()),
@@ -1018,9 +1204,6 @@ async function performReconciliation(signal: AbortSignal) {
           refreshedSettings.byteLimit,
           signal
         );
-        if (item.narration) {
-          await cacheNarration(item, refreshedSettings.byteLimit, signal);
-        }
       } catch (error) {
         if (error instanceof DOMException && error.name === "AbortError") {
           throw error;
@@ -1038,6 +1221,23 @@ async function performReconciliation(signal: AbortSignal) {
     signal.throwIfAborted();
     await refreshIncompleteSavedGists(refreshedSettings.byteLimit, signal);
     await removeSupersededAccountEntries(manifest);
+    // Recordings come last, once every article and image has its space.
+    const audio = await syncNarrations(
+      manifest,
+      refreshedSettings.byteLimit,
+      signal,
+      {
+        planned: (downloads) =>
+          setRuntimeState({ total: manifest.gists.length + downloads }),
+        fetched: () => {
+          completed += 1;
+          setRuntimeState({ completed });
+        }
+      }
+    );
+    if (audio.storageFull) {
+      runtimeState.storageFull = true;
+    }
     await auditOfflineStorage();
     signal.throwIfAborted();
     await writeSettings({
@@ -1046,7 +1246,10 @@ async function performReconciliation(signal: AbortSignal) {
       lastReconciledAt: manifest.generated_at,
       targetCount
     });
-    setRuntimeState({ error: updateFailed ? "update" : null });
+    setRuntimeState({
+      audioLeftOut: audio.leftOut,
+      error: updateFailed || audio.failed ? "update" : null
+    });
   } catch (error) {
     if (!(error instanceof DOMException && error.name === "AbortError")) {
       if (!reachedServer) {
@@ -1056,6 +1259,32 @@ async function performReconciliation(signal: AbortSignal) {
     }
   } finally {
     setRuntimeState({ syncing: false });
+  }
+}
+
+// Tabs share one library, so only one of them syncs it at a time. A tab that
+// waited its turn finds the recordings already saved and fetches nothing.
+async function withSyncLock(signal: AbortSignal, sync: () => Promise<void>) {
+  let started = false;
+  const run = () => {
+    started = true;
+    return sync();
+  };
+  if (!("locks" in navigator)) {
+    await run();
+    return;
+  }
+  try {
+    await navigator.locks.request(SYNC_LOCK, { signal }, run);
+  } catch (error) {
+    if (signal.aborted) {
+      return;
+    }
+    if (started) {
+      throw error;
+    }
+    // The browser refused the lock itself; syncing unguarded beats not syncing.
+    await run();
   }
 }
 
@@ -1070,7 +1299,9 @@ export function reconcileOfflineLibrary() {
     reconciliationPromise = (async () => {
       do {
         reconciliationRequested = false;
-        await performReconciliation(controller.signal);
+        await withSyncLock(controller.signal, () =>
+          performReconciliation(controller.signal)
+        );
       } while (reconciliationRequested && !controller.signal.aborted);
     })().finally(
       () => {
@@ -1254,11 +1485,7 @@ export async function setOfflineLibraryEnabled(enabled: boolean) {
 async function enforceCurrentLimit(byteLimit: number) {
   let entries = await readEntries();
   let used = entries.reduce((total, entry) => total + entry.byteSize, 0);
-  const candidates = [...entries].sort(
-    (left, right) =>
-      entryPriority(left) - entryPriority(right) ||
-      entryAge(left) - entryAge(right)
-  );
+  const candidates = [...entries].sort(compareEviction);
   for (const candidate of candidates) {
     if (used <= byteLimit) {
       break;
@@ -1313,10 +1540,12 @@ export async function clearOfflineContent() {
       caches.delete(OFFLINE_AUDIO_CACHE)
     ]);
     await clearEntryRows();
+    await clearAudioAttempts();
     setRuntimeState({
       completed: 0,
       total: 0,
       storageFull: false,
+      audioLeftOut: 0,
       error: null
     });
   } catch (error) {
