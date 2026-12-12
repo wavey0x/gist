@@ -10,7 +10,7 @@ const audioPath = `/api/v1/gists/${offlineAudioId}/revisions/1/narration`;
 // gist comes first and only gains its recording when a test asks for it.
 const budgetIds = [5, 1, 2, 3, 4].map((number) => `GalleryAudioBudget0${number}`);
 const budgetNarrationPath = /^\/api\/v1\/gists\/(GalleryAudioBudget0[1-5])\/revisions\/1\/narration(\/file)?$/;
-const sessions = ["wg_session=audio-test", "wg_session=audio-budget", "wg_session=settings-parallel"];
+const sessions = ["wg_session=slow-start", "wg_session=audio-test", "wg_session=audio-budget", "wg_session=settings-parallel"];
 const settingsRequests = new Set();
 let budgetNarrations = 4;
 let pendingAudio;
@@ -331,6 +331,9 @@ http
       return respond(200, { available: false, new_gist: false, edited_gist: false });
     }
     if (url.pathname === "/api/v1/auth/session" && signedIn) {
+      if (req.headers.cookie === "wg_session=slow-start") {
+        await new Promise(resolve => setTimeout(resolve, 1400));
+      }
       return respond(200, {
         name: "Audio Test", key: "test-key", key_prefix: "test",
         account_marker: (req.headers.cookie === "wg_session=audio-budget" ? "e" : "c").repeat(64),

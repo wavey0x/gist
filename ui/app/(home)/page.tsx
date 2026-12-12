@@ -1,5 +1,6 @@
 import { cookies } from "next/headers";
 import Link from "next/link";
+import { RecentPreview } from "../../components/RecentPreview";
 import { Library } from "../../components/Library";
 import { UpNext } from "../../components/UpNext";
 import { fetchCurrentSession, fetchMyGists } from "../../lib/auth";
@@ -59,6 +60,7 @@ export default async function Home() {
       ) : null}
 
       <Library
+        recentPreview={!isAuthenticated ? <RecentPreview /> : null}
         initialMyGists={payload}
         isAuthenticated={isAuthenticated}
         userName={session?.name ?? null}

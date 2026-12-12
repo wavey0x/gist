@@ -19,7 +19,7 @@ function isRecentGistItem(value: unknown): value is RecentGistItem {
 
   const item = value as Partial<RecentGistItem>;
   return (
-    typeof item.id === "string" &&
+    typeof item.id === "string" && /^[A-Za-z0-9]{16,64}$/.test(item.id) &&
     (item.title === null || typeof item.title === "string") &&
     typeof item.author_name === "string" &&
     (item.author_avatar_url === undefined ||

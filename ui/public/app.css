@@ -4652,6 +4652,11 @@ body:has(.mini-player) {
 }
 
 
+.home-recent:not(:has([data-recent-preview] > li)),
+.home-recent:has([data-recent-preview] > li) + .home-skeleton {
+  display: none;
+}
+
 .home-skeleton {
   display: grid;
 }

@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import type { Metadata, Viewport } from "next";
 import { headers } from "next/headers";
 import "katex/dist/katex.min.css";
@@ -136,7 +137,9 @@ export default async function RootLayout({
         />
       </head>
       <body>
-        <AppHeader />
+        <Suspense fallback={<header className="app-header" aria-busy="true" />}>
+          <AppHeader />
+        </Suspense>
         {children}
         <MiniPlayer />
         <PullRefresh />

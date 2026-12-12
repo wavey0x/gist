@@ -33,6 +33,7 @@ type TabId = "mine" | "recent";
 type MineSort = "updated" | "created";
 
 type LibraryProps = {
+  recentPreview: ReactNode;
   initialMyGists: MyGistsPayload | null;
   isAuthenticated: boolean;
   userName?: string | null;
@@ -183,6 +184,7 @@ function RowList({ rows, now, timeZone }: { rows: RowData[]; now: number; timeZo
 }
 
 export function Library({
+  recentPreview,
   initialMyGists,
   isAuthenticated,
   userName,
@@ -481,7 +483,7 @@ export function Library({
       }
     }
   } else if (recent === null) {
-    list = null;
+    list = recentPreview;
   } else if (!filteredRecent.length) {
     list = (
       <p className="library-empty">
