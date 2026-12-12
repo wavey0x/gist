@@ -2,7 +2,7 @@
 // and browsers reinstall it only when these bytes change. Raise the revision
 // whenever the policy in proxy.ts allows a new host.
 // Policy revision: 2 (audio served from the API origin).
-// Shell revision: 3 (shared image URLs and sizing). Raise it when a cached shell
+// Shell revision: 4 (deferred diagram layout). Raise it when a cached shell
 // asset changes without a code change here, so installs refetch it.
 const SHELL_CACHE = "waveygist-shell";
 const CONTENT_CACHE = "waveygist-content-v1";

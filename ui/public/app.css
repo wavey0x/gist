@@ -37,6 +37,8 @@
   --diff-del-bg: #ffebe9;
   --diff-del-strong: #ffcecb;
   --backdrop: rgb(16 16 16 / 45%);
+  --map-overlay: rgb(16 16 16 / 42%);
+  --map-label: #ffffff;
   --line-mark: #fff4c4;
   /* Diagram tints, in flow order: blue, green, violet, amber, rose. */
   --diagram-fill-1: #eef3fd;
@@ -2249,6 +2251,11 @@ input:disabled {
   text-align: center;
 }
 
+/* Keep pending diagrams measurable while the source fallback is hidden. */
+:root[data-js="enabled"] .markdown-body .mermaid-render:not([data-mermaid-state]) {
+  min-height: 160px;
+}
+
 .markdown-body .mermaid-render-fallback {
   text-align: left;
 }
@@ -2581,8 +2588,8 @@ input:disabled {
 .markdown-body .map-block .maplibregl-cooperative-gesture-screen {
   z-index: 3;
   padding: 16px;
-  background: rgb(16 16 16 / 42%);
-  color: #ffffff;
+  background: var(--map-overlay);
+  color: var(--map-label);
   font-size: 14px;
   font-weight: 500;
   line-height: 1.4;
@@ -2696,7 +2703,7 @@ input:disabled {
   place-items: center;
   border-radius: var(--r-full);
   background: var(--pin);
-  color: #ffffff;
+  color: var(--map-label);
   font-size: 10px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;

@@ -9,6 +9,7 @@ for (const colorScheme of ["light", "dark"] as const) {
     await page.setViewportSize({ width: 1280, height: 900 });
     await page.goto("/GalleryMermaid01");
     for (const diagram of await diagrams(page).all()) {
+      await diagram.scrollIntoViewIfNeeded();
       await expect(diagram).toHaveAttribute("data-mermaid-state", "rendered");
     }
 
@@ -55,4 +56,29 @@ test("diagrams fit a phone screen without sideways scroll", async ({ page }) => 
   await page.goto("/GalleryMermaid01");
   await expect(diagrams(page).nth(0)).toHaveAttribute("data-mermaid-state", "rendered");
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+test("a heading jump loads deferred diagrams and reuses them across theme and file changes", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.goto("/GalleryDeferred01");
+  const first = diagrams(page).first();
+  await expect(first).toBeAttached();
+  await page.evaluate(async () => { await navigator.serviceWorker.ready; });
+  await expect(first).not.toHaveAttribute("data-mermaid-state", /.+/);
+  const chunks = () => page.evaluate(() => performance.getEntriesByType("resource")
+    .filter(entry => new URL(entry.name).pathname.endsWith(".js")).length);
+  const initial = await chunks();
+  await page.getByRole("link", { name: "Jump to chart" }).click();
+  await expect(first).toHaveAttribute("data-mermaid-state", "rendered");
+  expect(await chunks()).toBeGreaterThan(initial);
+  const id = await first.locator(".mermaid-render-svg").getAttribute("id");
+  await page.locator(".theme-toggle-button").click();
+  await first.scrollIntoViewIfNeeded();
+  await expect(first).toHaveAttribute("data-mermaid-theme", "dark");
+  expect(await first.locator(".mermaid-render-svg").getAttribute("id")).toBe(id);
+  await page.getByRole("button", { name: "Collapse notes.md" }).click();
+  await page.getByRole("button", { name: "Expand notes.md" }).click();
+  const expanded = page.locator('[data-gist-filename="notes.md"] .js-mermaid-render').first();
+  await expanded.scrollIntoViewIfNeeded();
+  await expect(expanded).toHaveAttribute("data-mermaid-state", "rendered");
 });

@@ -900,7 +900,7 @@ async function renderMermaidContainer(
   }
 }
 
-function mermaidContainersNeedingRender(theme: string) {
+function mermaidContainers() {
   return Array.from(
     document.querySelectorAll<HTMLElement>(MARKDOWN_BODY_SELECTOR)
   )
@@ -915,12 +915,12 @@ function mermaidContainersNeedingRender(theme: string) {
         diagramIndex,
         filename
       }));
-    })
-    .filter(
-      ({ container }) =>
-        container.getAttribute("data-mermaid-state") !== "loading" &&
-        container.dataset.mermaidTheme !== theme
-    );
+    });
+}
+
+function inViewport(element: HTMLElement) {
+  const rect = element.getBoundingClientRect();
+  return rect.bottom >= 0 && rect.top <= window.innerHeight;
 }
 
 function nodeContainsMermaidRenderSurface(node: Node) {
@@ -944,7 +944,8 @@ function mutationsTouchMermaidRenderSurface(mutations: MutationRecord[]) {
     ) {
       return true;
     }
-    return Array.from(mutation.addedNodes).some(nodeContainsMermaidRenderSurface);
+    return Array.from(mutation.addedNodes).some(nodeContainsMermaidRenderSurface) ||
+      Array.from(mutation.removedNodes).some(nodeContainsMermaidRenderSurface);
   });
 }
 
@@ -958,16 +959,48 @@ export function MermaidRenderer({
     let renderInProgress = false;
     let renderAgain = false;
 
+    const nearby = new Set<Element>();
+    const observed = new Set<HTMLElement>();
+    const viewport = typeof IntersectionObserver === "undefined" ? null :
+      new IntersectionObserver(entries => {
+        for (const { target, isIntersecting } of entries) {
+          if (isIntersecting) {
+            nearby.add(target);
+            scheduleRender();
+          } else {
+            nearby.delete(target);
+          }
+        }
+      }, { rootMargin: "400px 0px" });
+
     async function renderPass() {
       const theme = currentMermaidTheme();
-      const containers = mermaidContainersNeedingRender(theme);
-      if (!containers.length) {
-        return;
+      const containers = mermaidContainers();
+      // Apply the document limit before filtering by theme or scroll position.
+      const allowed = containers.slice(0, MERMAID_MAX_DIAGRAMS);
+      for (const { container } of containers.slice(MERMAID_MAX_DIAGRAMS)) {
+        if (container.dataset.mermaidTheme !== theme) markMermaidError(container, theme);
       }
-      const renderableContainers = containers.slice(0, MERMAID_MAX_DIAGRAMS);
-      containers
-        .slice(MERMAID_MAX_DIAGRAMS)
-        .forEach(({ container }) => markMermaidError(container, theme));
+      if (viewport) {
+        for (const element of observed) {
+          if (!allowed.some(({ container }) => container === element)) {
+            viewport.unobserve(element);
+            observed.delete(element);
+            nearby.delete(element);
+          }
+        }
+        for (const { container } of allowed) {
+          if (observed.has(container)) continue;
+          observed.add(container);
+          viewport.observe(container);
+        }
+      }
+      const renderableContainers = allowed.filter(({ container }) =>
+        (!viewport || nearby.has(container)) &&
+        container.dataset.mermaidState !== "loading" &&
+        container.dataset.mermaidTheme !== theme
+      ).sort((a, b) => Number(inViewport(b.container)) - Number(inViewport(a.container)));
+      if (!renderableContainers.length) return;
 
       let mermaid: MermaidApi;
       try {
@@ -994,6 +1027,7 @@ export function MermaidRenderer({
         if (cancelled) {
           return;
         }
+        if (viewport && !nearby.has(container)) continue;
         await renderMermaidContainer(
           mermaid,
           container,
@@ -1062,6 +1096,7 @@ export function MermaidRenderer({
       if (renderTimeout !== null) {
         window.clearTimeout(renderTimeout);
       }
+      viewport?.disconnect();
       domObserver.disconnect();
       themeObserver.disconnect();
     };

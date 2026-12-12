@@ -2,6 +2,8 @@
 // PERF_CASES is a JSON object mapping safe labels to paths on PERF_ORIGIN.
 // PERF_AUTH=1 reads one session cookie from stdin. Output is JSON Lines with
 // labels and measurements only. Use click, hover or focus for library cases.
+// PERF_PROFILE=local adds 40 ms latency at 25 Mbps. With the fixture server,
+// PERF_REOPEN=saved or fresh times a library click to each supplied article.
 import { readFileSync } from "node:fs";
 import { chromium } from "@playwright/test";
 
@@ -12,6 +14,10 @@ const cases = Object.entries(JSON.parse(process.env.PERF_CASES || JSON.stringify
 })));
 const cookie = process.env.PERF_AUTH ? readFileSync(0, "utf8").trim() : "";
 const mobile = Boolean(process.env.PERF_MOBILE);
+const reopen = process.env.PERF_REOPEN;
+if (reopen && (!["saved", "fresh"].includes(reopen) || new URL(origin).hostname !== "127.0.0.1")) {
+  throw Error("Reopen tests use the local fixture server");
+}
 const rounds = Number(process.env.PERF_ROUNDS || 7);
 const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -30,6 +36,35 @@ async function trial(browser, label, path, round) {
       offline: false, latency: 100, downloadThroughput: 625000, uploadThroughput: 250000
     });
     await cdp.send("Emulation.setCPUThrottlingRate", { rate: 4 });
+  }
+  if (!mobile && process.env.PERF_PROFILE === "local") {
+    await cdp.send("Network.emulateNetworkConditions", {
+      offline: false, latency: 40, downloadThroughput: 3125000, uploadThroughput: 1250000
+    });
+  }
+  if (reopen === "saved") {
+    await page.goto(url.href);
+    await page.locator("main:not([aria-busy]) article").first().waitFor({ timeout: 10000 });
+    await page.evaluate(async () => { await navigator.serviceWorker.ready; });
+    await page.waitForFunction(async id => {
+      if (!navigator.serviceWorker.controller) return false;
+      const cache = await caches.open("waveygist-content-v1");
+      if (!(await cache.keys()).some(request => new URL(request.url).pathname.startsWith("/api/gists/" + id + "/"))) return false;
+      return new Promise(resolve => {
+        const open = indexedDB.open("waveygist-offline");
+        open.onupgradeneeded = () => open.transaction.abort();
+        open.onerror = () => resolve(false);
+        open.onsuccess = () => {
+          const keys = open.result.transaction("entries").objectStore("entries").getAllKeys();
+          keys.onsuccess = () => resolve(keys.result.some(key => key.startsWith("gist:" + id + ":")));
+          open.result.close();
+        };
+      });
+    }, url.pathname.slice(1), { timeout: 10000, polling: 100 });
+  } else if (reopen === "fresh") {
+    await page.addInitScript(id => localStorage.setItem("waveygist:recently-viewed:v1", JSON.stringify([{
+      id, title: "Timing fixture", author_name: "Test", revision_number: 1, viewed_at: new Date().toISOString()
+    }])), url.pathname.slice(1));
   }
   const images = new Map();
   let requests = 0;
@@ -73,17 +108,19 @@ async function trial(browser, label, path, round) {
     };
     requestAnimationFrame(frame);
   });
-  await page.goto(url.href, { timeout: 25000 });
-  if (["click", "hover", "focus"].includes(label)) {
+  await page.goto(reopen ? origin : url.href, { timeout: 25000 });
+  if (reopen || ["click", "hover", "focus"].includes(label)) {
     const link = page.locator(".library-link").nth(Number(process.env.PERF_ROW || 0));
     await link.waitFor({ timeout: 5000 });
     await delay(580);
-    if (label !== "click") {
+    if (!reopen && label !== "click") {
       if (label === "focus") await link.focus();
       else await link.hover();
       await delay(450);
     }
-    await link.click({ timeout: 5000 });
+    if (label === "focus" && !reopen) await link.press("Enter");
+    else if (mobile) await link.tap({ timeout: 5000 });
+    else await link.click({ timeout: 5000 });
     await page.waitForFunction(() => window.measurements.article, null, { timeout: 6000 });
   }
   await delay(mobile ? 4000 : ["diagram", "image"].includes(label) ? 1900 : 850);
@@ -101,12 +138,13 @@ async function trial(browser, label, path, round) {
       html: nav.encodedBodySize, js: bytes(".js"), css: bytes(".css"),
       ...(m.clicked && {
         clickToArticle: Math.round(m.article - m.clicked),
+        clickToPreview: m.preview ? Math.round(m.preview - m.clicked) : null,
         routeEnds: route.map(r => Math.round(r.responseEnd - m.clicked))
       })
     };
   });
   if (cookie && !metrics.signed) throw Error("Missing session");
-  return { label, round, mobile, ...metrics, requests, images: [...images.values()] };
+  return { label, round, mobile, reopen, ...metrics, requests, images: [...images.values()] };
 }
 
 for (let i = 0; i < rounds; i++) {

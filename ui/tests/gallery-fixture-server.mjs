@@ -152,6 +152,13 @@ const filesFor = (id) =>
         "README.md": `<h1>Landscape</h1><p><img alt="Horizon" src="${image(1)}?size=full&amp;v=1#wg-gallery" loading="lazy" decoding="async"></p><a href="${image(1)}?size=full&amp;v=1#wg-gallery">Same view</a>`,
         "second.md": `<p><img alt="Detail" src="${image(2)}" height="125" loading="lazy"></p>`
       }
+    : id === "GalleryDeferred01"
+    ? {
+        "README.md": `<h1>Reader</h1><p><a href="#diagram">Jump to chart</a></p>${"<p>Read the rest of the section.</p>".repeat(85)}<h2 id="diagram">Chart</h2>${mermaidHtml}`,
+        "notes.md": mermaidHtml
+      }
+    : id.startsWith("GalleryDelay")
+    ? { "README.md": "<h1>Reading</h1>" + "<p>Timing fixture.</p>".repeat(40) }
     : id === "GalleryMermaid01"
     ? { "README.md": `<h1>Diagrams</h1>${mermaidHtml}` }
     : id === "GalleryLines00001"
@@ -426,6 +433,8 @@ http
     );
     if (gist) {
       if (gist[1] === "GalleryAudio0001" && !gist[2]) articleLoads++;
+      const delay = /^GalleryDelay0(100|200|400)$/.exec(gist[1]);
+      if (delay) await new Promise(resolve => setTimeout(resolve, Number(delay[1])));
       // Let the saved preview paint before the live response in layout tests.
       if (gist[1] === "GalleryLayout001") await new Promise((resolve) => setTimeout(resolve, 2500));
       return respond(200, fixture(gist[1], Number(gist[2] || 1)));
