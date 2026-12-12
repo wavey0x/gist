@@ -6,9 +6,9 @@ import { MermaidRenderer } from "../../../../components/MermaidRenderer";
 import { RevisionDiffViewer } from "../../../../components/RevisionDiffViewer";
 import {
   PublicGistNotFoundError,
-  fetchPublicGist,
   fetchPublicGistPayload
 } from "../../../../lib/gists";
+import { fetchPublicGist } from "../../../../lib/view-gist";
 import { buildGistMetadata } from "../../../../lib/gist-metadata";
 import { fetchCurrentSession } from "../../../../lib/auth";
 import { getSiteChromeConfig } from "../../../../lib/site-config";

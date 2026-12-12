@@ -141,11 +141,7 @@ test("a cover opens from a section jump and restores its slide, focus, and secti
   await expect.poll(() => page.evaluate(() => scrollY)).toBe(scroll);
 });
 
-test("saved text links and a stacked cover open offline without ever opening them online", async ({
-  page,
-  context,
-  browserName
-}) => {
+async function offlineProxy() {
   // Stop the origin as well as emulating offline: WebKit's offline navigation
   // emulation fails even for literal service-worker responses (playwright#42775).
   const proxy = http.createServer((request, response) => {
@@ -162,8 +158,17 @@ test("saved text links and a stacked cover open offline without ever opening the
   });
   await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
   const address = proxy.address() as { port: number };
+  return { proxy, origin: `http://127.0.0.1:${address.port}` };
+}
+
+test("saved text links and a stacked cover open offline without ever opening them online", async ({
+  page,
+  context,
+  browserName
+}) => {
+  const { proxy, origin } = await offlineProxy();
   try {
-    await page.goto(`http://127.0.0.1:${address.port}/GalleryOffline01`);
+    await page.goto(`${origin}/GalleryOffline01`);
     await expect(page.locator(".wg-gallery-trigger").first()).toBeVisible();
     await page.evaluate(async () => {
       await navigator.serviceWorker.ready;
@@ -604,4 +609,47 @@ test("a preview can be dismissed immediately, including after Forward", async ({
     .click({ force: true });
   await expect(page.locator(".pswp")).toHaveCount(0);
   await expect(page.locator(".wg-gallery-trigger").first()).toBeFocused();
+});
+
+test("uploaded rasters reserve space and share the offline download", async ({ browser, request }) => {
+  // WebKit's ephemeral contexts have no HTTP disk cache. Start with an empty,
+  // temporary browser profile so image and fetch requests can share it.
+  const context = await browser.browserType().launchPersistentContext("", {
+    viewport: { width: 390, height: 844 }
+  });
+  const { proxy, origin } = await offlineProxy();
+  try {
+    const page = await context.newPage();
+    const count = async () => (await (await request.get("http://127.0.0.1:4311/image-counts")).json())[1] ?? 0;
+    const before = await count();
+    const response = await page.goto(origin + "/GalleryRaster001/revisions/1");
+    const source = await response!.text();
+    expect(source).toContain('src="/api/images/img_0000000000000001?size=full&amp;v=1#wg-gallery"');
+    const hero = page.getByAltText("Horizon");
+    await expect(hero).toHaveAttribute("loading", "eager");
+    await expect(hero).toHaveAttribute("width", "1600");
+    await expect(hero).toHaveAttribute("height", "1000");
+    await expect(page.locator('article img[fetchpriority="high"]')).toHaveCount(1);
+    await expect(page.getByAltText("Detail")).toHaveAttribute("width", "200");
+    await expect(page.getByAltText("Detail")).toHaveAttribute("loading", "lazy");
+    await expect(page.locator(".wg-gallery-count")).toHaveCount(0);
+    await expect.poll(() => page.evaluate(async () => {
+      const saved = await caches.open("waveygist-content-v1");
+      return !!(await saved.match("/api/images/img_0000000000000001"));
+    })).toBe(true);
+    await expect.poll(() => hero.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1600);
+    const ratio = await hero.evaluate(img => img.getBoundingClientRect().width / img.getBoundingClientRect().height);
+    expect(ratio).toBeCloseTo(1.6, 1);
+    expect(await count()).toBe(before + 1);
+    await page.evaluate(async () => { await navigator.serviceWorker.ready; });
+    await expect.poll(() => page.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true);
+    proxy.closeAllConnections();
+    await new Promise<void>(resolve => proxy.close(() => resolve()));
+    await page.reload();
+    await expect.poll(() => page.getByAltText("Horizon").evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1600);
+  } finally {
+    proxy.closeAllConnections();
+    if (proxy.listening) proxy.close();
+    await context.close();
+  }
 });

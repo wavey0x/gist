@@ -23,6 +23,7 @@
     "maplibre-gl": "6.16.0",
     "mermaid": "^12.3.0",
     "next": "^16.4.6",
+    "parse5": "^8.1.1",
     "photoswipe": "5.4.4",
     "react": "^19.2.1",
     "react-dom": "^19.2.1"

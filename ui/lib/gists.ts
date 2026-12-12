@@ -1,6 +1,5 @@
 import { tightenTableCells } from "./table-cells";
 import { enrichMapBlocks } from "../public/map-block.mjs";
-import { notFound } from "next/navigation";
 import { apiUrl } from "./api-base";
 
 const GIST_ID_RE = /^[A-Za-z0-9]{16,64}$/;
@@ -36,6 +35,7 @@ export type PublicGistFile = {
 };
 
 export type PublicGistPayload = {
+  raster_dimensions?: Record<string, [number, number]>;
   id: string;
   url: string;
   title: string | null;
@@ -224,18 +224,4 @@ export async function fetchPublicGistPayload(
     throw new Error(`Failed to load gist payload: ${response.status}`);
   }
   return normalizePublicGistPayload(gistId, await response.json());
-}
-
-export async function fetchPublicGist(
-  gistId: string,
-  revisionNumber?: string
-): Promise<PublicGistPayload> {
-  try {
-    return await fetchPublicGistPayload(gistId, revisionNumber);
-  } catch (error) {
-    if (error instanceof PublicGistNotFoundError) {
-      notFound();
-    }
-    throw error;
-  }
 }

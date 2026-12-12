@@ -631,8 +631,34 @@ async function cachedSourceRenderingIsCurrent(
   }
 }
 
+// Serialize saves for the same asset. A follower adds its parent to the
+// completed entry, or retries the download if the first save was aborted.
+const imageSaves = new Map<string, Promise<void>>();
+
 async function cacheImage(
   imageId: string,
+  search: string,
+  parentKey: string,
+  byteLimit: number,
+  signal?: AbortSignal
+) {
+  const save = () => storeImage(imageId, search, parentKey, byteLimit, signal);
+  if ("locks" in navigator) {
+    return navigator.locks.request("waveygist:image:" + imageId, { signal }, save);
+  }
+  const pending = imageSaves.get(imageId);
+  const next = pending ? pending.then(save, save) : save();
+  imageSaves.set(imageId, next);
+  try {
+    await next;
+  } finally {
+    if (imageSaves.get(imageId) === next) imageSaves.delete(imageId);
+  }
+}
+
+async function storeImage(
+  imageId: string,
+  search: string,
   parentKey: string,
   byteLimit: number,
   signal?: AbortSignal
@@ -652,8 +678,8 @@ async function cacheImage(
   }
 
   const cacheKey = imageCacheKey(imageId);
-  const response = await fetch(cacheKey, {
-    cache: "no-store",
+  const response = await fetch(cacheKey + search, {
+    cache: "default",
     credentials: "same-origin",
     headers: { Accept: "image/*" },
     signal
@@ -773,7 +799,7 @@ async function storeGist(
 
   for (const imageId of prepared.imageIds) {
     try {
-      await cacheImage(imageId, entry.key, byteLimit, signal);
+      await cacheImage(imageId, prepared.imageSearch[imageId], entry.key, byteLimit, signal);
     } catch (error) {
       if (error instanceof DOMException && error.name === "AbortError") {
         throw error;

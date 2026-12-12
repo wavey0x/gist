@@ -246,3 +246,8 @@
   outline: 1px dashed currentColor;
   outline-offset: 2px;
 }
+
+/* Reserve the intrinsic ratio before the first byte of the image arrives. */
+.markdown-body img.gist-raster {
+  height: auto;
+}

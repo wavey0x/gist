@@ -42,17 +42,23 @@ export function imageAsset(value, options) {
   };
 }
 
+// A linked API image and an inline CDN copy identify the same slide.
+function slideSource(url, options) {
+  const asset = imageAsset(url.href, options);
+  return asset ? new URL(asset.path + asset.search, options.baseUrl).href : url.href;
+}
+
 export function parseGalleryUrl(value, options) {
   const url = imageUrl(value, options);
   if (url?.hash === "#wg-image") {
     url.hash = "";
-    return { group: null, src: url.href, marker: "#wg-image" };
+    return { group: null, src: slideSource(url, options), marker: "#wg-image" };
   }
   const match = url && MARKER.exec(url.hash);
   if (!match) return null;
   const marker = url.hash;
   url.hash = "";
-  return { group: match[1] ?? "", src: url.href, marker };
+  return { group: match[1] ?? "", src: slideSource(url, options), marker };
 }
 
 export function collectGalleries(roots, options) {
@@ -99,7 +105,7 @@ export function collectGalleries(roots, options) {
       if (image) {
         const src = imageUrl(image.getAttribute("src"), options);
         if (src) src.hash = "";
-        if (src?.href === item.src) {
+        if (src && slideSource(src, options) === item.src) {
           item.width = image.naturalWidth || item.width;
           item.height = image.naturalHeight || item.height;
           item.alt ||= alt;
@@ -113,6 +119,7 @@ export function collectGalleries(roots, options) {
 
 export function prepareGalleryImages(payload, options, DOMParserClass) {
   const imageIds = new Set();
+  const imageSearch = {};
   for (const file of Object.values(payload.files)) {
     if (file.kind !== "markdown") continue;
     const document = new DOMParserClass().parseFromString(
@@ -125,10 +132,12 @@ export function prepareGalleryImages(payload, options, DOMParserClass) {
       if (attribute === "href" && !parseGalleryUrl(value, options)) continue;
       const asset = imageAsset(value, options);
       if (!asset) continue;
+      // Prefer the displayed image over a link to the same upload.
+      if (!imageIds.has(asset.id) || attribute === "src") imageSearch[asset.id] = asset.search;
       imageIds.add(asset.id);
       node.setAttribute(attribute, asset.path + asset.search + asset.hash);
     }
     file.rendered_html = document.body.innerHTML;
   }
-  return { payload, imageIds: [...imageIds] };
+  return { payload, imageIds: [...imageIds], imageSearch };
 }

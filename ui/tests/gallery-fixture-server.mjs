@@ -146,6 +146,11 @@ const filesFor = (id) =>
           "<tr><td>Attacker proceeds</td><td>$6.44M at receipt; nothing borrowed or repaid</td></tr>" +
           "</tbody></table></div>"
       }
+    : id === "GalleryRaster001"
+    ? {
+        "README.md": `<h1>Landscape</h1><p><img alt="Horizon" src="${image(1)}?size=full&amp;v=1#wg-gallery" loading="lazy" decoding="async"></p><a href="${image(1)}?size=full&amp;v=1#wg-gallery">Same view</a>`,
+        "second.md": `<p><img alt="Detail" src="${image(2)}" height="125" loading="lazy"></p>`
+      }
     : id === "GalleryMermaid01"
     ? { "README.md": `<h1>Diagrams</h1>${mermaidHtml}` }
     : id === "GalleryLines00001"
@@ -235,6 +240,7 @@ export function fixture(id, revision = 1) {
     created_at: "2026-09-01T12:00:00Z",
     updated_at: "2026-09-02T12:00:00Z",
     files,
+    raster_dimensions: Object.fromEntries([1,2,3,4].map(n => [image(n).split("/").pop(), [1600,1000]])),
     history: (id.startsWith("GalleryDiff") ? [3, 2, 1] : [2, 1]).map((revision_number) => ({
       revision_number,
       created_at: "2026-09-01T12:00:00Z",
@@ -259,6 +265,7 @@ const images = await Promise.all(
   )
 );
 let failedImage = 0;
+const imageCounts = {};
 http
   .createServer(async (req, res) => {
     const url = new URL(req.url, origin);
@@ -266,6 +273,7 @@ http
       res.writeHead(status, { "content-type": "application/json" });
       res.end(JSON.stringify(value));
     };
+    if (url.pathname === "/image-counts") return respond(200, imageCounts);
     if (url.pathname === "/health") return respond(200, { ok: true });
     const signedIn = sessions.includes(req.headers.cookie);
     if (url.pathname === "/audio-budget/hold") {
@@ -380,6 +388,7 @@ http
     const match = url.pathname.match(/^\/api\/v1\/images\/img_(\d+)$/);
     if (match) {
       const n = Number(match[1]);
+      imageCounts[n] = (imageCounts[n] ?? 0) + 1;
       if (n === failedImage) {
         failedImage = 0;
         return respond(503, { error: "temporary" });

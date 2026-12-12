@@ -33,4 +33,4 @@ export function prepareGalleryImages<
   payload: T,
   options: GalleryOptions,
   parser: typeof DOMParser
-): { payload: T; imageIds: string[] };
+): { payload: T; imageIds: string[]; imageSearch: Record<string, string> };
