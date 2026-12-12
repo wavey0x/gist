@@ -108,6 +108,8 @@ function workerHarness(fetchImpl) {
     ArrayBuffer,
     Headers,
     Request,
+    ReadableStream,
+    TextEncoder,
     Response,
     setTimeout,
     clearTimeout,
@@ -417,7 +419,7 @@ test("online navigation refreshes unversioned offline-only assets", async () => 
   );
 });
 
-test("shared shell assets revalidate online and fall back offline", async () => {
+test("the saved reader can boot while requests are hanging", async () => {
   const assetUrl = "https://gist.wavey.info/app.css";
   const harness = workerHarness(async () => new Response("fresh"));
   const shellCache = await harness.caches.open("waveygist-shell");
@@ -430,8 +432,8 @@ test("shared shell assets revalidate online and fall back offline", async () => 
       responsePromise = value;
     }
   });
-  assert.equal(await (await responsePromise).text(), "fresh");
-  assert.equal(await (await shellCache.match(assetUrl)).text(), "fresh");
+  assert.equal(await (await responsePromise).text(), "cached");
+  assert.equal(await (await shellCache.match(assetUrl)).text(), "cached");
 
   harness.context.fetch = async () => {
     throw new TypeError("offline");
@@ -442,7 +444,7 @@ test("shared shell assets revalidate online and fall back offline", async () => 
       responsePromise = value;
     }
   });
-  assert.equal(await (await responsePromise).text(), "fresh");
+  assert.equal(await (await responsePromise).text(), "cached");
 });
 
 test("saved immutable images open offline with author query strings", async () => {

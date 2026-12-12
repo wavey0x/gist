@@ -14,9 +14,6 @@
       if (render === galleryRender) disposeGallery = mountGallery(roots);
     }).catch(() => {});
   }
-  window.addEventListener("pagehide", () => { ++galleryRender; disposeGallery(); });
-  window.addEventListener("pageshow", (event) => { if (event.persisted) refreshGalleries(); });
-
   const DATABASE_NAME = "waveygist-offline";
   const DATABASE_VERSION = 1;
   const CONTENT_CACHE = "waveygist-content-v1";
@@ -110,7 +107,11 @@
     ]
   };
 
-  const app = document.getElementById("offline-app");
+  // The online loading boundary can use the same file and heading renderers
+  // without mounting the offline app, changing history or recording a view.
+  const offline = document.body?.classList.contains("offline-shell");
+  const app = offline ? document.getElementById("offline-app") : document.querySelector("[data-saved-document]");
+  if (!app) return;
   const connectionStatus = document.querySelector(".offline-status");
 
   let activeAudio = null;
@@ -1862,19 +1863,21 @@
     });
   }
 
-  async function renderGist(gistId, revisionNumber) {
+  async function renderGist(gistId, revisionNumber, preview = false) {
     const entry = await cachedGistEntry(gistId, revisionNumber);
     if (!entry) {
-      renderUnavailable("This gist isn’t available offline.");
+      if (!preview) renderUnavailable("This gist isn’t available offline.");
       return;
     }
     const payload = await cachedPayload(entry);
     if (!payload) {
-      renderUnavailable("This saved gist could not be opened.");
+      if (!preview) renderUnavailable("This saved gist could not be opened.");
       return;
     }
-    await putEntry({ ...entry, lastViewedAt: new Date().toISOString() });
-    document.title = `gist: ${payload.display_title || "untitled"}`;
+    if (!preview) {
+      await putEntry({ ...entry, lastViewedAt: new Date().toISOString() });
+      document.title = `gist: ${payload.display_title || "untitled"}`;
+    }
     const files = Object.values(payload.files);
     files.sort((left, right) => {
       if (left.filename === payload.primary_file) return -1;
@@ -1882,14 +1885,17 @@
       return left.filename.localeCompare(right.filename);
     });
     const singleFile = files.length === 1 ? files[0] : null;
-    app.className = files.length > 1 ? "page-shell page-shell-gist" : "page-shell";
-    app.replaceChildren();
+    if (offline) app.className = files.length > 1 ? "page-shell page-shell-gist" : "page-shell";
 
     let currentContent = null;
     let rawVisible = false;
     const singleWrap = { value: false };
-    codeLinesModule = await import("/code-lines.mjs").catch(() => null);
-    mapBlockModule = await import("/map-block.mjs").catch(() => null);
+    [codeLinesModule, mapBlockModule] = await Promise.all([
+      preview && singleFile?.kind === "markdown" ? null : import("/code-lines.mjs").catch(() => null),
+      !preview || files.some(file => file.rendered_html.includes("map-block") || file.rendered_html.includes("language-map"))
+        ? import("/map-block.mjs").catch(() => null) : null
+    ]);
+    if (!app.isConnected) return;
     const slugs = codeLinesModule?.fileSlugs(files.map((file) => file.filename)) ?? {};
     let stopLineLinks = null;
 
@@ -1929,13 +1935,25 @@
         app.append(nextContent);
       }
       currentContent = nextContent;
+      addMarkdownWrapControls(nextContent);
+      if (preview) return;
       stopLineLinks?.();
       stopLineLinks = codeLinesModule?.mountLineLinks(nextContent) ?? null;
-      addMarkdownWrapControls(nextContent);
       if (!rawVisible) {
         setupEntityGroupHover(nextContent);
       }
       refreshGalleries();
+    }
+
+    if (preview) {
+      const controls = element("div", { className: "article-audio-toolbar-group saved-preview-controls" });
+      const toolbar = element("div", { className: "toolbar" });
+      toolbar.append(element("span", { className: "icon-button" }));
+      if (singleFile) toolbar.append(element("span", { className: "icon-button" }));
+      controls.append(element("span", { text: "Updating…" }), toolbar);
+      app.replaceChildren(gistHeading(payload, controls));
+      paintContent();
+      return;
     }
 
     // A Markdown file has lines only in its source: a line link opens that,
@@ -1954,7 +1972,7 @@
       rawVisible = visible;
       paintContent();
     });
-    app.append(gistHeading(payload, toolbar));
+    app.replaceChildren(gistHeading(payload, toolbar));
     paintContent();
     if (markdownSource) {
       const openSource = () => {
@@ -2060,6 +2078,27 @@
 
   async function start() {
     applyTheme(readTheme());
+    if (document.body.hasAttribute("data-checking")) {
+      // The worker keeps the stream open while checking the live document.
+      // Do not show a cached identity or start playback during that check.
+      const match = ROUTE_RE.exec(location.pathname);
+      if (match) {
+        app.inert = true;
+        app.setAttribute("aria-busy", "true");
+        await renderGist(match[1], null, true).catch(() => {});
+        if (document.readyState === "loading") {
+          await new Promise(resolve => document.addEventListener("DOMContentLoaded", resolve, { once: true }));
+        }
+        if (document.getElementById("live-ready") &&
+            Date.now() - readReconnectReload() > RECONNECT_RELOAD_INTERVAL_MS) {
+          writeReconnectReload();
+          location.reload();
+          return;
+        }
+        app.inert = false;
+        app.removeAttribute("aria-busy");
+      }
+    }
     await setupOfflineHeader();
     const { mountPullRefresh } = await import("/pull-refresh.mjs");
     if (location.pathname !== "/login") mountPullRefresh(async (signal) => {
@@ -2102,6 +2141,18 @@
       window.setTimeout(() => void verifyReconnect(), 750);
     }
   }
+
+  if (!offline) {
+    const route = ROUTE_RE.exec(location.pathname);
+    if (route) {
+      void renderGist(route[1], route[2] ? Number(route[2]) : null, true)
+        .catch(() => {}).finally(() => databasePromise?.then(db => db.close(), () => {}));
+    }
+    return;
+  }
+
+  window.addEventListener("pagehide", () => { ++galleryRender; disposeGallery(); });
+  window.addEventListener("pageshow", (event) => { if (event.persisted) refreshGalleries(); });
 
   // Mirrors mountCodeActionReveal in lib/code-wrap.ts: on touch screens the
   // code block buttons appear on a tap and leave on a tap elsewhere.

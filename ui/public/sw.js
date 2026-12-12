@@ -8,9 +8,13 @@ const SHELL_CACHE = "waveygist-shell";
 const CONTENT_CACHE = "waveygist-content-v1";
 const AUDIO_CACHE = "waveygist-audio-v1";
 const SHELL_URL = "/offline-shell.html";
-// Only a truly stuck request falls back to the offline page. A merely slow
-// server must not swap in a different page and then reload over it.
+// Give the live document a short head start to supply its streaming shell.
+// A slow connection still gets the full eight seconds to finish checking.
+const SAVED_HEADER_BUDGET_MS = 110;
 const NAVIGATION_TIMEOUT_MS = 8000;
+// If headers were slow, let the reconnect navigation wait for them normally.
+// Store only a short cooldown, never the HTML or credentials from that request.
+let reconnecting = null;
 const SHARED_SHELL_ASSETS = [
   "/github-markdown.css",
   "/markdown-theme.css",
@@ -146,11 +150,8 @@ async function hasSavedCopy(url) {
 
 // Keep the early loading shell on a saved article reload. The server can't
 // see the device's cache, so send a hint only for the latest article route.
-async function fetchNavigation(request, url) {
-  if (
-    /^\/[A-Za-z0-9]{16,64}$/.test(url.pathname) &&
-    await hasSavedCopy(url).catch(() => false)
-  ) {
+async function fetchNavigation(request, saved) {
+  if (await saved) {
     const headers = new Headers(request.headers);
     headers.set("x-wg-saved", "1");
     return fetch(request, { headers });
@@ -193,12 +194,38 @@ async function savedRawResponse(url) {
   });
 }
 
-// Weak signal can hold a request open for minutes, so a saved copy wins eventually.
-async function navigationResponse(networkResponse, url) {
+// No live headers yet. Stream only the trusted static shell, then a signal
+// when the live request settles. Never cache or splice in personalized HTML.
+// Closing the stream releases DOMContentLoaded and the offline controls.
+async function checkingResponse(shell, result, url) {
+  const html = await shell.text();
+  const encoder = new TextEncoder();
+  const headers = new Headers(shell.headers);
+  for (const name of ["Content-Length", "Content-Encoding", "ETag"]) headers.delete(name);
+  headers.set("Cache-Control", "no-store");
+  const body = new ReadableStream({
+    async start(controller) {
+      controller.enqueue(encoder.encode(html.split("</body>")[0]
+        .replace('<body class="offline-shell">', '<body class="offline-shell" data-checking>')
+        .replace('<script defer ', '<script async ')
+        .replace('disabled>Offline<', 'disabled>Updating…<')));
+      const response = await result.catch(() => null);
+      if (response?.ok || response?.status === 404) {
+        reconnecting = { path: url.pathname, until: Date.now() + NAVIGATION_TIMEOUT_MS };
+        controller.enqueue(encoder.encode('<template id="live-ready"></template>'));
+      }
+      void response?.body?.cancel().catch(() => {});
+      controller.close();
+    }
+  });
+  return new Response(body, { headers });
+}
+
+async function navigationResponse(networkResponse, url, saved) {
   const fallbackResponse = async () => RAW_PATH_RE.test(url.pathname)
     ? savedRawResponse(url)
     : (await caches.open(SHELL_CACHE)).match(SHELL_URL);
-  let timer;
+  let timer, headerTimer;
   const timedOut = new Promise((resolve) => {
     timer = setTimeout(() => resolve(null), NAVIGATION_TIMEOUT_MS);
   });
@@ -209,7 +236,23 @@ async function navigationResponse(networkResponse, url) {
         return offline;
       }
     }
-    const response = await Promise.race([networkResponse, timedOut]);
+    const result = Promise.race([networkResponse, timedOut]);
+    const retry = reconnecting?.path === url.pathname && Date.now() < reconnecting.until;
+    if (retry) reconnecting = null;
+    if (await saved && !retry) {
+      const budget = new Promise(resolve => {
+        headerTimer = setTimeout(() => resolve(null), SAVED_HEADER_BUDGET_MS);
+      });
+      const early = await Promise.race([result, budget]);
+      if (early) return early;
+      const shell = await fallbackResponse();
+      if (shell) {
+        const deadline = timer;
+        timer = undefined;
+        return await checkingResponse(shell, result.finally(() => clearTimeout(deadline)), url);
+      }
+    }
+    const response = await result;
     if (response) {
       return response;
     }
@@ -218,6 +261,7 @@ async function navigationResponse(networkResponse, url) {
   } catch {
     return (await fallbackResponse()) ?? Response.error();
   } finally {
+    clearTimeout(headerTimer);
     clearTimeout(timer);
   }
 }
@@ -377,19 +421,12 @@ async function networkWithCachedFallback(request, cacheName, ignoreSearch = fals
 
 async function currentShellAsset(request) {
   const cache = await caches.open(SHELL_CACHE);
-  try {
-    const response = await fetch(new Request(request, { cache: "no-cache" }));
-    if (response.ok) {
-      await cache.put(request, response.clone());
-    }
-    return response;
-  } catch (error) {
-    const cached = await cache.match(request);
-    if (cached) {
-      return cached;
-    }
-    throw error;
-  }
+  // The reader must boot even if the network is hanging, not just offline.
+  const local = await cache.match(request);
+  if (local) return local;
+  const response = await fetch(new Request(request, { cache: "no-cache" }));
+  if (response.ok) await cache.put(request, response.clone());
+  return response;
 }
 
 self.addEventListener("install", (event) => {
@@ -428,8 +465,10 @@ self.addEventListener("fetch", (event) => {
     request.mode === "navigate" &&
     isOfflineNavigation(url)
   ) {
-    const networkResponse = fetchNavigation(request, url);
-    event.respondWith(navigationResponse(networkResponse, url));
+    const saved = /^\/[A-Za-z0-9]{16,64}$/.test(url.pathname)
+      ? hasSavedCopy(url).catch(() => false) : false;
+    const networkResponse = fetchNavigation(request, saved);
+    event.respondWith(navigationResponse(networkResponse, url, saved));
     event.waitUntil(
       networkResponse
         .then(() => refreshShellAssets(OFFLINE_SHELL_ASSETS, "no-cache"))

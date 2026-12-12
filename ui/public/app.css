@@ -3636,7 +3636,8 @@ a.diff-step:focus-visible {
     margin-top: 34px;
   }
 
-  .page-shell-gist .gist-files {
+  .page-shell-gist .gist-files,
+  [data-saved-document] .gist-files {
     width: auto;
     max-width: none;
     margin-right: -16px;
@@ -3795,7 +3796,22 @@ a.diff-step:focus-visible {
   width: 70%;
 }
 
+[data-saved-document] {
+  display: contents;
+}
+
 .saved-preview-controls {
+  position: relative;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.saved-preview-controls > span {
+  position: absolute;
+  right: 0;
+}
+
+.saved-preview-controls .toolbar {
   visibility: hidden;
 }
 

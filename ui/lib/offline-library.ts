@@ -1443,6 +1443,15 @@ export async function narrationIsCached(
   return (await cache.keys(entry.cacheKey)).length > 0;
 }
 
+// Only the unpinned article's confirmed 404 invalidates every saved revision.
+export async function discardDeletedGist(gistId: string) {
+  if (!offlineSupported() || !validateGistId(gistId)) return;
+  for (const entry of await readEntries()) {
+    if (entry.kind === "gist" && entry.gistId === gistId) await deleteEntry(entry);
+  }
+  notifyLibraryChanged();
+}
+
 export async function readSavedGist(
   gistId: string,
   revisionNumber: number | null

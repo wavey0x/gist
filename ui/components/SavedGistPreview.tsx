@@ -15,7 +15,10 @@ const GIST_ROUTE_RE = /^\/([A-Za-z0-9]{16,64})(?:\/revisions\/([1-9][0-9]*))?\/?
 
 // Paints the saved copy the moment a gist is opened; the server page replaces
 // it when it arrives, so a slow connection never shows an empty screen.
-export function SavedGistPreview({ chrome }: { chrome: SiteChromeConfig }) {
+export function SavedGistPreview({ chrome, children }: {
+  chrome: SiteChromeConfig;
+  children?: React.ReactNode;
+}) {
   const pathname = usePathname();
   const contentRef = useRef<HTMLElement | null>(null);
   const [saved, setSaved] = useState<{ pathname: string; gist: PublicGistPayload | null } | null>(null);
@@ -32,6 +35,7 @@ export function SavedGistPreview({ chrome }: { chrome: SiteChromeConfig }) {
   }, [gist]);
 
   useEffect(() => {
+    if (children) return;
     const match = GIST_ROUTE_RE.exec(pathname);
     if (!match) {
       return undefined;
@@ -45,14 +49,14 @@ export function SavedGistPreview({ chrome }: { chrome: SiteChromeConfig }) {
     return () => {
       disposed = true;
     };
-  }, [pathname]);
+  }, [children, pathname]);
 
   const files = gist ? orderedGistFiles(gist) : [];
   const file = files.length === 1 ? files[0] : null;
   const slugs = fileSlugs(files.map((item) => item.filename));
   return (
     <main ref={contentRef} className={files.length > 1 ? "page-shell page-shell-gist" : "page-shell"}
-      aria-busy="true" aria-label="Loading" inert>
+      aria-busy="true" aria-label={gist || children ? "Saved copy, updating" : "Loading"} inert>
       {gist ? (
         <>
           <header className={chrome.showBrandMark ? "page-header" : "page-header page-header-no-brand"}>
@@ -64,6 +68,7 @@ export function SavedGistPreview({ chrome }: { chrome: SiteChromeConfig }) {
             ) : null}
             <GistHeading gist={gist} />
             <div className="article-audio-toolbar-group saved-preview-controls" aria-hidden="true">
+              <span>Updating…</span>
               <div className="toolbar">
                 {file ? <span className="icon-button" /> : null}
                 <span className="icon-button" />
@@ -89,7 +94,7 @@ export function SavedGistPreview({ chrome }: { chrome: SiteChromeConfig }) {
             </div>
           )}
         </>
-      ) : (
+      ) : children || (
         <div className="loading-skeleton" aria-hidden="true">
           <span className="loading-line loading-line-title" />
           <span className="loading-line" />
