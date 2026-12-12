@@ -50,6 +50,7 @@ const SERVER_STATE: ListenQueueState = {
 let state: ListenQueueState = SERVER_STATE;
 let hydrated = false;
 let account: string | null = null;
+let cacheBound = false;
 let version = 0;
 let writeChain: Promise<void> = Promise.resolve();
 let refreshing: Promise<void> | null = null;
@@ -60,13 +61,17 @@ const listeners = new Set<() => void>();
 export function bindListenQueueAccount(marker: string) {
   if (account === marker) return;
   account = marker;
+  cacheBound = false;
   try {
     const previous = localStorage.getItem(ACCOUNT_KEY);
-    if (previous && previous !== marker) {
+    // Orders saved before account tracking have no verified owner. A PUT
+    // replaces the entire playlist, so load the server copy in that case.
+    if (previous !== marker) {
       localStorage.removeItem(STORAGE_KEY);
       localStorage.removeItem(DIRTY_KEY);
     }
     localStorage.setItem(ACCOUNT_KEY, marker);
+    cacheBound = true;
   } catch {
     // The live queue works without browser storage.
   }
@@ -77,9 +82,10 @@ export function bindListenQueueAccount(marker: string) {
 }
 
 function accountChanged() {
+  if (!account) return true;
+  if (!cacheBound) return false;
   try {
-    const current = localStorage.getItem(ACCOUNT_KEY);
-    return !!(current && account && current !== account);
+    return localStorage.getItem(ACCOUNT_KEY) !== account;
   } catch {
     return false;
   }
@@ -117,7 +123,7 @@ function emit() {
 
 function setState(next: Partial<ListenQueueState>) {
   state = { ...state, ...next };
-  if (next.items && !accountChanged()) {
+  if (next.items && cacheBound && !accountChanged()) {
     try {
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ items: state.items }));
     } catch {
@@ -128,7 +134,7 @@ function setState(next: Partial<ListenQueueState>) {
 }
 
 function markDirty(dirty: boolean) {
-  if (accountChanged()) return;
+  if (!cacheBound || accountChanged()) return;
   try {
     if (dirty) {
       window.localStorage.setItem(DIRTY_KEY, "1");
@@ -141,6 +147,7 @@ function markDirty(dirty: boolean) {
 }
 
 function isDirty() {
+  if (!cacheBound || accountChanged()) return false;
   try {
     return window.localStorage.getItem(DIRTY_KEY) === "1";
   } catch {
@@ -149,7 +156,7 @@ function isDirty() {
 }
 
 function hydrateFromCache() {
-  if (hydrated || typeof window === "undefined" || accountChanged()) {
+  if (hydrated || !cacheBound || typeof window === "undefined" || accountChanged()) {
     return;
   }
   hydrated = true;
@@ -190,7 +197,7 @@ function handleUnavailable(status: number) {
 }
 
 async function putOrder(gistIds: string[], startedAt: number) {
-  if (accountChanged()) return;
+  if (version !== startedAt || accountChanged()) return;
   try {
     const response = await fetch(ENDPOINT, {
       method: "PUT",
@@ -198,6 +205,7 @@ async function putOrder(gistIds: string[], startedAt: number) {
       headers: { "Content-Type": "application/json", Accept: "application/json" },
       body: JSON.stringify({ gist_ids: gistIds })
     });
+    if (version !== startedAt || accountChanged()) return;
     if (handleUnavailable(response.status)) {
       return;
     }
@@ -213,7 +221,7 @@ async function putOrder(gistIds: string[], startedAt: number) {
     }
   } catch {
     // Offline or failing: keep the local order and send it on the next refresh.
-    markDirty(true);
+    if (version === startedAt) markDirty(true);
   }
 }
 
@@ -247,6 +255,7 @@ export function refreshListenQueue(signal?: AbortSignal) {
         signal,
         headers: { Accept: "application/json" }
       });
+      if (version !== startedAt || accountChanged()) return;
       if (handleUnavailable(response.status)) {
         return;
       }
@@ -259,7 +268,7 @@ export function refreshListenQueue(signal?: AbortSignal) {
         setState({ items, loaded: true, available: true, error: false });
       }
     } catch {
-      if (!signal?.aborted) setState({ loaded: true, error: true });
+      if (!signal?.aborted && version === startedAt) setState({ loaded: true, error: true });
     }
   })().finally(() => {
     refreshing = null;

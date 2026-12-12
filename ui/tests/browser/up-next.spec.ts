@@ -265,6 +265,38 @@ test("disabled audio leaves no playlist or placeholder", async ({ page, context 
   await expect(page.locator(".up-next")).toHaveCount(0);
 });
 
+test("a pending reorder without an owner cannot replace the signed-in playlist", async ({ page }) => {
+  await page.addInitScript((pending) => {
+    localStorage.setItem("waveygist:listen-queue:v1", JSON.stringify({ items: [pending] }));
+    localStorage.setItem("waveygist:listen-queue-dirty:v1", "1");
+  }, item("QueueOldItem0001", "Unverified item"));
+  const queue = await mockQueue(page, [item("QueueOther000001", "Current account")]);
+  const request = page.waitForRequest("**/api/me/listen-queue");
+  await page.goto("/");
+  expect((await request).method()).toBe("GET");
+  await expect(page.locator(".up-next-title")).toHaveText(["Current account"]);
+  expect(queue.puts).toEqual([]);
+  expect(await page.evaluate(() => localStorage.getItem("waveygist:listen-queue-dirty:v1"))).toBeNull();
+});
+
+test("the live playlist still works if storage cannot save its owner", async ({ page }) => {
+  await page.addInitScript(() => {
+    const setItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key === "waveygist:listen-queue-account:v1") throw new DOMException("Full", "QuotaExceededError");
+      setItem.call(this, key, value);
+    };
+  });
+  const queue = await mockQueue(page, [
+    item("QueueFirst000001", "First listen"),
+    item("QueueSecond00001", "Second listen")
+  ]);
+  await page.goto("/");
+  await page.getByRole("button", { name: "Reorder First listen" }).press("ArrowDown");
+  await expect.poll(() => queue.puts).toEqual([["QueueSecond00001", "QueueFirst000001"]]);
+  expect(await page.evaluate(() => localStorage.getItem("waveygist:listen-queue:v1"))).toBeNull();
+});
+
 test("only the same account restores a pending offline reorder", async ({ page, context }) => {
   const queue = await mockQueue(page, [
     item("QueueFirst000001", "First listen"),
