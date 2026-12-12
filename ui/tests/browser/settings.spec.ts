@@ -44,12 +44,13 @@ test("the API key button is labelled and confirms the copy", async ({ page, cont
   // WebKit allows writes from a tap and only exposes the read permission.
   await context.grantPermissions(browserName === "webkit" ? ["clipboard-read"] : ["clipboard-read", "clipboard-write"]);
   await openSettings(page);
-  await page.route("**/api/me/key", (route) => route.fulfill({ json: { key: "wg_test_key" } }));
   const copy = page.getByRole("button", { name: "Copy key" });
   await expect(copy).toBeVisible();
+  const keyResponse = page.waitForResponse("**/api/me/key");
   await copy.click();
+  expect((await keyResponse).ok()).toBe(true);
   await expect(page.getByRole("button", { name: "Copied" })).toBeVisible();
-  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("wg_test_key");
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("test-key");
   await expect(copy).toBeVisible();
 });
 
