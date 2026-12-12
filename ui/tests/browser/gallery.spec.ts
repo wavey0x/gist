@@ -418,7 +418,7 @@ test.describe("external loading", () => {
   });
 });
 
-for (const mode of ["legacy snapshot", "missing image"] as const) {
+for (const mode of ["missing image index", "missing image"] as const) {
   test(`online reconciliation repairs a ${mode} without a new gist revision`, async ({
     page
   }) => {
@@ -438,21 +438,7 @@ for (const mode of ["legacy snapshot", "missing image"] as const) {
       const request = (await cache.keys()).find((r) =>
         r.url.includes("/render")
       )!;
-      if (mode === "legacy snapshot") {
-        const payload = await (await cache.match(request))!.json();
-        for (const file of Object.values(payload.files) as {
-          rendered_html: string;
-        }[])
-          file.rendered_html = file.rendered_html.replace(
-            /#wg-(?:image|gallery(?:=[a-z0-9-]+)?)/g,
-            ""
-          );
-        await cache.put(
-          request,
-          new Response(JSON.stringify(payload), {
-            headers: { "content-type": "application/json" }
-          })
-        );
+      if (mode === "missing image index") {
         const db = await new Promise<IDBDatabase>((resolve, reject) => {
           const req = indexedDB.open("waveygist-offline");
           req.onsuccess = () => resolve(req.result);

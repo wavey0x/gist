@@ -17,7 +17,6 @@ const assets = [
   "/gallery-model.mjs",
   "/code-lines.mjs",
   "/map-block.mjs",
-  "/offline-table-migration.mjs",
   "/gallery-viewer.css",
   "/vendor/photoswipe/photoswipe.esm.js",
   "/vendor/photoswipe/photoswipe.css"

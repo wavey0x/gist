@@ -4,8 +4,8 @@
   "license": "MIT",
   "private": true,
   "scripts": {
-    "dev": "node scripts/prepare-gallery-assets.mjs && next dev",
-    "build": "node scripts/prepare-gallery-assets.mjs && next build",
+    "dev": "node scripts/prepare-assets.mjs && next dev",
+    "build": "node scripts/prepare-assets.mjs && next build",
     "start": "next start",
     "test:offline": "node --test tests/offline.test.mjs tests/offline-audio-plan.test.mjs",
     "test:mermaid": "node --test tests/mermaid-theme.test.mjs",
@@ -15,7 +15,7 @@
     "test:design": "node --test tests/design-tokens.test.mjs",
     "test:lines": "node --test tests/code-lines.test.mjs",
     "test:map": "node --test tests/map-block.test.mjs",
-    "pretypecheck": "node scripts/prepare-gallery-assets.mjs"
+    "pretypecheck": "node scripts/prepare-assets.mjs"
   },
   "dependencies": {
     "diff": "^9.0.0",

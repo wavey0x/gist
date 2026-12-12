@@ -3,8 +3,7 @@
 // neighbours are squeezed ("Liq:" on one line, "$48.07m" on the next). Every
 // column therefore gets a floor: a cell whose every line is short keeps its
 // lines whole, and a longer cell keeps room for about that many characters
-// before it wraps. Prose gives up the few pixels instead. Mirrored in
-// public/offline-shell.js.
+// before it wraps. Prose gives up the few pixels instead.
 const CELL_RE = /<(td|th)\b([^>]*)>([\s\S]*?)<\/\1>/gi;
 const SKIP_RE = /<(?:pre|table|img)\b/i;
 const BLOCK_RE = /<(?:p|ul|ol|li|div|blockquote|h[1-6])\b/i;

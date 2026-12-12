@@ -146,8 +146,8 @@ async function hasSavedCopy(url) {
 
 // Keep the early loading shell on a saved article reload. The server can't
 // see the device's cache, so send a hint only for the latest article route.
-async function fetchNavigation(request, saved) {
-  if (await saved) {
+function fetchNavigation(request, saved) {
+  if (saved) {
     const headers = new Headers(request.headers);
     headers.set("x-wg-saved", "1");
     return fetch(request, { headers });
@@ -193,10 +193,8 @@ async function checkingResponse(shell, result, url) {
   headers.set("Cache-Control", "no-store");
   const body = new ReadableStream({
     async start(controller) {
-      controller.enqueue(encoder.encode(html.split("</body>")[0]
-        .replace('<body class="offline-shell">', '<body class="offline-shell" data-checking>')
-        .replace('<script defer ', '<script async ')
-        .replace('disabled>Offline<', 'disabled>Updating…<')));
+      const opening = html.split("</body>")[0].replace("<body ", "<body data-checking ");
+      controller.enqueue(encoder.encode(opening));
       const response = await result.catch(() => null);
       if (response?.ok || response?.status === 404) {
         reconnecting = { path: url.pathname, until: Date.now() + NAVIGATION_TIMEOUT_MS };
@@ -209,48 +207,41 @@ async function checkingResponse(shell, result, url) {
   return new Response(body, { headers });
 }
 
-async function navigationResponse(networkResponse, url, saved) {
-  const fallbackResponse = async () => RAW_PATH_RE.test(url.pathname)
+function within(promise, milliseconds) {
+  let timer;
+  const timeout = new Promise(resolve => { timer = setTimeout(() => resolve(null), milliseconds); });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+async function navigationResponse(request, url) {
+  const offline = async () => RAW_PATH_RE.test(url.pathname)
     ? savedRawResponse(url)
     : (await caches.open(SHELL_CACHE)).match(SHELL_URL);
-  let timer, headerTimer;
-  const timedOut = new Promise((resolve) => {
-    timer = setTimeout(() => resolve(null), NAVIGATION_TIMEOUT_MS);
-  });
+  const article = /^\/[A-Za-z0-9]{16,64}$/.test(url.pathname);
+  const saved = article && await hasSavedCopy(url).catch(() => false);
   try {
-    if (self.navigator?.onLine === false && (await saved || await hasSavedCopy(url))) {
-      const offline = await fallbackResponse();
-      if (offline) {
-        return offline;
-      }
+    if (self.navigator?.onLine === false && (saved || await hasSavedCopy(url))) {
+      const shell = await offline();
+      if (shell) return shell;
     }
-    const result = Promise.race([networkResponse, timedOut]);
+
+    const live = fetchNavigation(request, saved);
+    const result = within(live, NAVIGATION_TIMEOUT_MS);
     const retry = reconnecting?.path === url.pathname && Date.now() < reconnecting.until;
     if (retry) reconnecting = null;
-    if (await saved && !retry) {
-      const budget = new Promise(resolve => {
-        headerTimer = setTimeout(() => resolve(null), SAVED_HEADER_BUDGET_MS);
-      });
-      const early = await Promise.race([result, budget]);
+    if (saved && !retry) {
+      const early = await within(result, SAVED_HEADER_BUDGET_MS);
       if (early) return early;
-      const shell = await fallbackResponse();
-      if (shell) {
-        const deadline = timer;
-        timer = undefined;
-        return await checkingResponse(shell, result.finally(() => clearTimeout(deadline)), url);
-      }
+      const shell = await offline();
+      if (shell) return checkingResponse(shell, result, url);
     }
+
     const response = await result;
-    if (response) {
-      return response;
-    }
-    const fallback = (await hasSavedCopy(url)) ? await fallbackResponse() : null;
-    return fallback ?? (await networkResponse);
+    if (response) return response;
+    if (saved || await hasSavedCopy(url)) return (await offline()) ?? live;
+    return live;
   } catch {
-    return (await fallbackResponse()) ?? Response.error();
-  } finally {
-    clearTimeout(headerTimer);
-    clearTimeout(timer);
+    return (await offline()) ?? Response.error();
   }
 }
 
@@ -449,12 +440,7 @@ self.addEventListener("fetch", (event) => {
     request.mode === "navigate" &&
     isOfflineNavigation(url)
   ) {
-    const saved = /^\/[A-Za-z0-9]{16,64}$/.test(url.pathname)
-      ? hasSavedCopy(url).catch(() => false) : false;
-    const networkResponse = fetchNavigation(request, saved);
-    event.respondWith(navigationResponse(networkResponse, url, saved));
-    // Offline mode may select the shell before the fetch rejects.
-    void networkResponse.catch(() => {});
+    event.respondWith(navigationResponse(request, url));
     return;
   }
 

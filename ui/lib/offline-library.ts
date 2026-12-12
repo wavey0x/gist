@@ -14,7 +14,6 @@ import {
 } from "./offline-audio-plan";
 import { AudioRetryAfter, withNarrationDownload } from "./narration-download";
 import { galleryOptions, prepareGalleryImages } from "../public/gallery-model.mjs";
-import { migrateSavedTables } from "../public/offline-table-migration.mjs";
 
 export const OFFLINE_DB_NAME = "waveygist-offline";
 export const OFFLINE_DB_VERSION = 1;
@@ -200,15 +199,6 @@ function openDatabase() {
       reject(request.error ?? new Error("Could not open offline storage"));
     request.onblocked = () =>
       reject(new Error("Offline storage upgrade is blocked"));
-  }).then(async (database) => {
-    // A failed repair must not take offline storage down with it; the marker
-    // is only written on success, so it runs again on the next open.
-    try {
-      await migrateSavedTables(database, OFFLINE_CONTENT_CACHE);
-    } catch {
-      // Saved copies stay as they were.
-    }
-    return database;
   });
   return databasePromise;
 }
@@ -596,15 +586,7 @@ function prepareOfflinePayload(gist: PublicGistPayload) {
 
 async function cachedGistIsComplete(entry: OfflineEntry) {
   const cache = await caches.open(OFFLINE_CONTENT_CACHE);
-  if (!entry.imageIds) {
-    // Earlier snapshots discarded image fragments and did not save link-only images.
-    const response = await cache.match(entry.cacheKey);
-    if (!response) return false;
-    const payload = await response.json() as PublicGistPayload;
-    return !Object.values(payload.files).some((file) =>
-      file.kind === "markdown" && /#wg-(?:gallery|image)/.test(file.content)
-    );
-  }
+  if (!Array.isArray(entry.imageIds)) return false;
   if (!(await cache.keys(entry.cacheKey)).length) return false;
   for (const imageId of entry.imageIds) {
     if (!(await readEntry(imageEntryKey(imageId))) || !(await cache.keys(imageCacheKey(imageId))).length) return false;

@@ -133,16 +133,6 @@
       };
       request.onsuccess = () => resolve(request.result);
       request.onerror = () => reject(request.error);
-    }).then(async (database) => {
-      // A failed repair must not take offline storage down with it; the marker
-      // is only written on success, so it runs again on the next open.
-      try {
-        const { migrateSavedTables } = await import("/offline-table-migration.mjs");
-        await migrateSavedTables(database, CONTENT_CACHE);
-      } catch {
-        // Saved copies stay as they were.
-      }
-      return database;
     });
     return databasePromise;
   }
@@ -1516,28 +1506,6 @@
     return group;
   }
 
-  // Mirrors tightenTableCells in lib/table-cells.ts: every table column gets
-  // a floor so a long prose column cannot squeeze its neighbours.
-  function tightenTableCells(html) {
-    if (!html || !html.includes("<table")) {
-      return html;
-    }
-    return html.replace(/<(td|th)\b([^>]*)>([\s\S]*?)<\/\1>/gi, (cell, tag, attrs, inner) => {
-      if (/\bclass\s*=/.test(attrs) || /<(?:pre|table|img)\b/i.test(inner)) {
-        return cell;
-      }
-      const lines = inner
-        .split(/<br\s*\/?>/i)
-        .map((line) => line.replace(/<[^>]*>/g, "").replace(/&(?:#\d+|#x[\da-f]+|[a-z]+);/gi, "x").trim());
-      if (!lines.some(Boolean)) {
-        return cell;
-      }
-      const tight = !/<(?:p|ul|ol|li|div|blockquote|h[1-6])\b/i.test(inner) &&
-        lines.every((line) => line.length <= 18);
-      return `<${tag}${attrs} class="${tight ? "cell-tight" : "cell-roomy"}">${inner}</${tag}>`;
-    });
-  }
-
   let codeLinesModule = null;
   let mapBlockModule = null;
 
@@ -1548,9 +1516,7 @@
       });
       // Maps need live tiles, so the offline shell shows each map's list of
       // places (public/map-block.mjs).
-      article.innerHTML = mapBlockModule
-        ? mapBlockModule.enrichMapBlocks(tightenTableCells(file.rendered_html))
-        : tightenTableCells(file.rendered_html);
+      article.innerHTML = file.rendered_html;
       for (const block of article.querySelectorAll(".map-block")) {
         block.dataset.mapState = "fallback";
         const model = mapBlockModule?.mapBlockModel(block);
@@ -1887,7 +1853,7 @@
     const singleWrap = { value: false };
     [codeLinesModule, mapBlockModule] = await Promise.all([
       preview && singleFile?.kind === "markdown" ? null : import("/code-lines.mjs").catch(() => null),
-      !preview || files.some(file => file.rendered_html.includes("map-block") || file.rendered_html.includes("language-map"))
+      !preview && files.some(file => file.rendered_html.includes("map-block"))
         ? import("/map-block.mjs").catch(() => null) : null
     ]);
     if (!app.isConnected) return;
@@ -2078,6 +2044,7 @@
       // Do not show a cached identity or start playback during that check.
       const match = ROUTE_RE.exec(location.pathname);
       if (match) {
+        connectionStatus.textContent = "Updating…";
         app.inert = true;
         app.setAttribute("aria-busy", "true");
         await renderGist(match[1], null, true).catch(() => {});

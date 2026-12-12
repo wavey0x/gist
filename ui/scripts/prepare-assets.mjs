@@ -1,3 +1,5 @@
+import { prepareReaderStyles } from "./reader-styles.mjs";
+import { prepareWorker } from "./prepare-worker.mjs";
 import { copyFile, mkdir } from "node:fs/promises";
 
 const source = new URL("../node_modules/photoswipe/", import.meta.url);
@@ -24,8 +26,4 @@ for (const [from, to] of [
   await copyFile(new URL(from, maplibreSource), new URL(to, maplibreTarget));
 }
 
-const { prepareReaderStyles } = await import("./reader-styles.mjs");
-await prepareReaderStyles();
-
-const { prepareWorker } = await import("./prepare-worker.mjs");
-await prepareWorker();
+await Promise.all([prepareReaderStyles(), prepareWorker()]);
