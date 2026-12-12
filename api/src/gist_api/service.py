@@ -765,23 +765,42 @@ def _summary_rows(conn, key_id, query, limit, offset, sort):
         """,
         tuple([*where_values, *order_values, limit, offset]),
     ).fetchall()
-    revision_ids = [row["revision_id"] for row in rows]
-    files_by_revision = {revision_id: {} for revision_id in revision_ids}
-    if revision_ids:
-        placeholders = ",".join("?" for _ in revision_ids)
-        for file_row in conn.execute(
-            f"""
-            select gist_revision_id, filename, rendered_html
-            from gist_revision_files
-            where gist_revision_id in ({placeholders})
-            order by filename
-            """,
-            tuple(revision_ids),
+    return rows, revision_titles(conn, rows), total
+
+
+def revision_titles(conn, rows):
+    """Read only the lead Markdown of untitled revisions, in bounded batches."""
+    titles = {row["revision_id"]: row["title"] for row in rows}
+    missing = {row["revision_id"]: row["external_id"] for row in rows if not row["title"]}
+    ids = list(missing)
+    for start in range(0, len(ids), 500):
+        batch = ids[start:start + 500]
+        files = {revision_id: {} for revision_id in batch}
+        params = ",".join("?" for _ in batch)
+        for file in conn.execute(
+            f"select id, gist_revision_id, filename from gist_revision_files "
+            f"where gist_revision_id in ({params})",
+            batch,
         ):
-            files_by_revision[file_row["gist_revision_id"]][
-                file_row["filename"]
-            ] = file_row
-    return rows, files_by_revision, total
+            files[file["gist_revision_id"]][file["filename"]] = file["id"]
+
+        markdown = {}
+        for revision_id, names in files.items():
+            lead = lead_filename(names)
+            titles[revision_id] = lead
+            if file_kind(lead) == "markdown":
+                markdown[names[lead]] = revision_id
+        if markdown:
+            params = ",".join("?" for _ in markdown)
+            for file in conn.execute(
+                f"select id, rendered_html from gist_revision_files where id in ({params})",
+                list(markdown),
+            ):
+                revision_id = markdown[file["id"]]
+                titles[revision_id] = display_title(
+                    None, file["rendered_html"], titles[revision_id], missing[revision_id]
+                )
+    return titles
 
 
 def list_gists_created_by_key(
@@ -792,9 +811,10 @@ def list_gists_created_by_key(
     limit=20,
     offset=0,
     sort="updated",
+    audio_enabled=None,
 ):
     with gist_connection(app) as conn:
-        rows, files_by_revision, total = _summary_rows(
+        rows, titles, total = _summary_rows(
             conn,
             key_id,
             query,
@@ -814,22 +834,23 @@ def list_gists_created_by_key(
             (key_id,),
         ).fetchone()
 
+        playlist_count = 0
+        if audio_enabled:
+            playlist_count = conn.execute(
+                """
+                select count(*) from listen_queue q join gists g on g.id = q.gist_id
+                where q.api_key_id = ? and g.deleted_at is null
+                """,
+                (key_id,),
+            ).fetchone()[0]
+
     gists = []
     for row in rows:
-        file_rows = files_by_revision[row["revision_id"]]
-        lead = lead_filename(file_rows)
-        lead_html = (
-            file_rows[lead]["rendered_html"]
-            if file_kind(lead) == "markdown"
-            else None
-        )
         item = {
             "id": row["external_id"],
             "url": public_url(app, row["external_id"]),
             "title": row["title"],
-            "display_title": display_title(
-                row["title"], lead_html, lead, row["external_id"]
-            ),
+            "display_title": titles[row["revision_id"]],
             "author_name": row["author_name"],
             "revision_number": row["latest_revision_number"],
             "file_count": row["file_count"],
@@ -842,6 +863,7 @@ def list_gists_created_by_key(
     return {
         "query": query,
         "gists": gists,
+        **({"playlist_count": playlist_count} if audio_enabled is not None else {}),
         "pagination": {
             "limit": limit,
             "offset": offset,

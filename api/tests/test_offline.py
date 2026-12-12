@@ -141,3 +141,31 @@ def test_offline_recordings_follow_completion_time_across_owners(client, app):
     items = client.get("/api/v1/me/offline-manifest").get_json()["gists"]
     assert [item["id"] for item in items] == recordings[::-1]
     assert [item["owned"] for item in items] == [True, False, True]
+
+
+def test_manifest_batches_missing_titles_and_matches_session(client, app, monkeypatch):
+    from contextlib import contextmanager
+    from gist_api import offline
+
+    key = make_key(app)
+    for n in range(6):
+        assert create_gist(client, key, f"# Chapter {n}", title=None).status_code == 201
+    assert create_gist(client, key, "# Ignored", title="Explicit").status_code == 201
+    _login(client, key)
+    queries = []
+
+    @contextmanager
+    def traced(app):
+        with gist_connection(app) as conn:
+            conn.set_trace_callback(queries.append)
+            yield conn
+
+    monkeypatch.setattr(offline, "gist_connection", traced)
+    data = client.get("/api/v1/me/offline-manifest").get_json()
+    assert data["account_marker"] == client.get("/api/v1/auth/session").get_json()["account_marker"]
+    assert {entry["display_title"] for entry in data["gists"]} == {
+        "Explicit", *(f"Chapter {n}" for n in range(6))
+    }
+    file_reads = [query for query in queries if "gist_revision_files" in query]
+    assert len(file_reads) == 2
+    assert all("content" not in query for query in file_reads)

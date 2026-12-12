@@ -159,11 +159,14 @@ def test_queue_is_per_key_and_hides_deleted_gists(client, app):
     _login(client, owner)
     _request_narration(client, gist_id)
     assert len(_queue(client)) == 1
+    assert client.get("/api/v1/me/gists").get_json()["playlist_count"] == 1
 
     _login(client, other)
     assert _queue(client) == []
+    assert client.get("/api/v1/me/gists").get_json()["playlist_count"] == 0
 
     _login(client, owner)
     deleted = client.delete(f"/api/v1/me/gists/{gist_id}")
     assert deleted.status_code == 204
     assert _queue(client) == []
+    assert client.get("/api/v1/me/gists").get_json()["playlist_count"] == 0

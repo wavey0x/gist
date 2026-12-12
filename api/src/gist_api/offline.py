@@ -1,36 +1,16 @@
-import hashlib
-
-from .auth import utc_now
+from .auth import account_marker, utc_now
 from .db import gist_connection
-from .gist_files import file_kind, lead_filename
 from .narration import _ready_audio_is_valid
-from .service import _load_revision_files, display_title
+from .service import revision_titles
 
 
-def _account_marker(key_value):
-    value = f"waveygist-offline-account-v1\0{key_value}".encode("utf-8")
-    return hashlib.sha256(value).hexdigest()
-
-
-def _manifest_item(conn, row, *, owned):
-    file_rows = _load_revision_files(conn, row["revision_id"])
-    lead = lead_filename(file_rows)
-    lead_html = (
-        file_rows[lead]["rendered_html"]
-        if file_kind(lead) == "markdown"
-        else None
-    )
+def _manifest_item(row, titles, *, owned):
     item = {
         "id": row["external_id"],
         "revision_number": row["revision_number"],
         "owned": bool(owned),
         "snapshot_sha256": row["snapshot_sha256"],
-        "display_title": display_title(
-            row["title"],
-            lead_html,
-            lead,
-            row["external_id"],
-        ),
+        "display_title": titles[row["revision_id"]],
         "author_name": row["author_name"],
         "updated_at": row["updated_at"],
         "narration": None,
@@ -95,19 +75,19 @@ def get_offline_manifest(app, auth):
             (auth.key_id,),
         ).fetchall()
 
+        narration_rows = [row for row in narration_rows if _ready_audio_is_valid(row)]
+        titles = revision_titles(conn, [*owned_rows, *narration_rows])
         owned = {}
         for row in owned_rows:
             key = (row["external_id"], row["revision_number"])
-            owned[key] = _manifest_item(conn, row, owned=True)
+            owned[key] = _manifest_item(row, titles, owned=True)
 
         recordings = []
         for row in narration_rows:
-            if not _ready_audio_is_valid(row):
-                continue
             key = (row["external_id"], row["revision_number"])
             item = owned.pop(key, None)
             if item is None:
-                item = _manifest_item(conn, row, owned=row["owner_key_id"] == auth.key_id)
+                item = _manifest_item(row, titles, owned=row["owner_key_id"] == auth.key_id)
             item["narration"] = {
                 "etag": row["audio_sha256"],
                 "byte_size": row["byte_size"],
@@ -115,7 +95,7 @@ def get_offline_manifest(app, auth):
             recordings.append(item)
 
     return {
-        "account_marker": _account_marker(auth.key_value),
+        "account_marker": account_marker(auth.key_value),
         "generated_at": utc_now(),
         "gists": [*owned.values(), *recordings],
     }

@@ -1,5 +1,6 @@
 from gist_api.auth import (
     WEB_SESSION_COOKIE_NAME,
+    account_marker,
     create_api_key,
     create_web_session,
     list_api_keys,
@@ -215,6 +216,7 @@ def test_key_creation_and_rotation_can_set_custom_avatar_url(app):
     assert session_identity(auth) == {
         "name": "ted-mckinsey",
         "key": preserved["key"],
+        "account_marker": account_marker(preserved["key"]),
         "key_prefix": preserved["key_prefix"],
         "avatar_url": avatar_url,
         "can_generate_audio": True,
@@ -382,6 +384,7 @@ def test_auth_session_routes_mint_safe_cookie_identity_and_logout(client, app):
     assert body == {
         "name": "wavey0x",
         "key": created["key"],
+        "account_marker": account_marker(created["key"]),
         "key_prefix": created["key_prefix"],
         "github_login": "wavey0x",
         "avatar_url": "https://github.com/wavey0x.png?size=64",
@@ -395,6 +398,7 @@ def test_auth_session_routes_mint_safe_cookie_identity_and_logout(client, app):
         "github_login",
         "avatar_url",
         "can_generate_audio",
+        "account_marker",
     }
 
     cookie = response.headers["Set-Cookie"]

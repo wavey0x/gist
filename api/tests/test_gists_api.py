@@ -702,6 +702,7 @@ def test_me_gist_stats_are_zero_for_an_empty_account(client, app):
     assert body == {
         "query": None,
         "gists": [],
+        "playlist_count": 0,
         "pagination": {
             "limit": 20,
             "offset": 0,

@@ -415,7 +415,11 @@ def list_my_gists():
     try:
         options = parse_gist_list_query()
         response = jsonify(
-            list_gists_created_by_key(current_app, auth.key_id, **options)
+            list_gists_created_by_key(
+                current_app, auth.key_id,
+                audio_enabled=auth.audio_generation_daily_limit != 0,
+                **options,
+            )
         )
         response.headers["Cache-Control"] = "private, no-store"
         return response

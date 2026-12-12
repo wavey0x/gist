@@ -175,6 +175,7 @@ def test_audio_limit_zero_disables_capability_and_null_is_unlimited(client, app)
         set_audio_generation_daily_limit(conn, disabled_id, 0)
     _login(client, disabled_key)
     assert client.get("/api/v1/auth/session").get_json()["can_generate_audio"] is False
+    assert client.get("/api/v1/me/gists").get_json()["playlist_count"] == 0
     gist_id = _create_markdown_gist(client, disabled_key)
     assert client.post(_narration_path(gist_id), json={}).status_code == 403
 

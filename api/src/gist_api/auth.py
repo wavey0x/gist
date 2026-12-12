@@ -100,11 +100,17 @@ def account_avatar_url(github_login, avatar_url):
     return avatar_url or _github_avatar_url(github_login)
 
 
+def account_marker(key_value):
+    value = f"waveygist-offline-account-v1\0{key_value}".encode("utf-8")
+    return hashlib.sha256(value).hexdigest()
+
+
 def session_identity(auth):
     avatar_url = account_avatar_url(auth.github_login, auth.avatar_url)
     body = {
         "name": auth.name,
         "key": auth.key_value,
+        "account_marker": account_marker(auth.key_value),
         "key_prefix": auth.key_prefix,
         "can_generate_audio": auth.audio_generation_daily_limit != 0,
     }
