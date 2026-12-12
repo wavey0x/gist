@@ -1,6 +1,13 @@
 import type { Metadata, Viewport } from "next";
 import { headers } from "next/headers";
 import "katex/dist/katex.min.css";
+// Match the cascade in the offline reader, which loads these files directly.
+import "../public/github-markdown.css";
+import "../public/markdown-theme.css";
+import "../public/app.css";
+import "../public/syntax.css";
+import "../public/vendor/photoswipe/photoswipe.css";
+import "../public/gallery-viewer.css";
 import { AppHeader } from "../components/AppHeader";
 import { MiniPlayer } from "../components/MiniPlayer";
 import { PullRefresh } from "../components/PullRefresh";
@@ -121,12 +128,6 @@ export default async function RootLayout({
       <head>
         <meta name="wg-image-origin" content={new URL(resolveApiBaseUrl()).origin} />
         {nonce ? <meta name="csp-nonce" content={nonce} /> : null}
-        <link rel="stylesheet" href="/github-markdown.css" />
-        <link rel="stylesheet" href="/markdown-theme.css" />
-        <link rel="stylesheet" href="/app.css" />
-        <link rel="stylesheet" href="/syntax.css" />
-        <link rel="stylesheet" href="/vendor/photoswipe/photoswipe.css" />
-        <link rel="stylesheet" href="/gallery-viewer.css" />
         <style nonce={nonce} dangerouslySetInnerHTML={{ __html: launchBackground }} />
         <script
           nonce={nonce}

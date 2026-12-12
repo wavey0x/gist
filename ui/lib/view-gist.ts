@@ -1,3 +1,4 @@
+import { cache } from "react";
 import { notFound } from "next/navigation";
 import { parseFragment, serializeOuter, type DefaultTreeAdapterMap } from "parse5";
 import { resolveApiBaseUrl } from "./api-base";
@@ -68,7 +69,7 @@ function displayImages(
   return result + html.slice(previous);
 }
 
-export async function fetchPublicGist(
+export const fetchPublicGist = cache(async function fetchPublicGist(
   gistId: string,
   revisionNumber?: string
 ): Promise<PublicGistPayload> {
@@ -86,4 +87,4 @@ export async function fetchPublicGist(
     if (error instanceof PublicGistNotFoundError) notFound();
     throw error;
   }
-}
+});

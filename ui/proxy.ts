@@ -24,6 +24,17 @@ export function proxy(request: NextRequest) {
   ].join("; ");
 
   const requestHeaders = new Headers(request.headers);
+  // The gist layout also wraps diffs and pinned revisions. Only the bare
+  // article URL can wait for the latest revision before streaming.
+  requestHeaders.delete("x-wg-article-document");
+  if (
+    request.method === "GET" &&
+    requestHeaders.get("sec-fetch-dest") === "document" &&
+    !requestHeaders.has("x-wg-saved") &&
+    /^\/[A-Za-z0-9]{16,64}$/.test(request.nextUrl.pathname)
+  ) {
+    requestHeaders.set("x-wg-article-document", "1");
+  }
   requestHeaders.set("x-nonce", nonce);
   requestHeaders.set("Content-Security-Policy", csp);
 

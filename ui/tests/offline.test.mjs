@@ -163,6 +163,12 @@ test("the static offline shell has syntax-valid external assets", () => {
 });
 
 test("online and offline readers share product styles and player markup", () => {
+  const online = [...rootLayout.matchAll(/import "\.\.\/public\/(.+?\.css)";/g)];
+  const offline = [...shellHtml.matchAll(/href="\/(.+?\.css)"/g)];
+  assert.deepEqual(
+    online.map(match => match[1]),
+    offline.map(match => match[1]).filter(name => name !== "offline-shell.css")
+  );
   assert.doesNotMatch(shellStyles, /\.article-audio-overlay\s*\{/);
   assert.doesNotMatch(shellStyles, /\.app-header\s*\{/);
   assert.doesNotMatch(shellStyles, /:root(?:\[[^\]]+\])?\s*\{/);
@@ -351,6 +357,28 @@ test("offline Raw preserves the requested file and revision without app framing"
   assert.equal((await navigate("/revisions/3/raw")).status, 503);
   assert.equal((await navigate("/raw/missing.json")).status, 404);
   assert.equal((await navigate("/raw/__proto__")).status, 404);
+});
+
+test("only saved latest documents get the streaming hint", async () => {
+  const harness = workerHarness(async (_request, options) =>
+    new Response(options?.headers.get("x-wg-saved") ?? "none")
+  );
+  const id = "AbCdEf0123456789";
+  const content = await harness.caches.open("waveygist-content-v1");
+  await content.put(`/api/gists/${id}/revisions/2/render`, new Response("{}"));
+  async function hint(path) {
+    let response;
+    harness.listeners.get("fetch")({
+      request: { method: "GET", mode: "navigate", url: `https://gist.wavey.info/${path}` },
+      respondWith(value) { response = value; },
+      waitUntil() {}
+    });
+    return (await response).text();
+  }
+  assert.equal(await hint(id), "1");
+  assert.equal(await hint("OtherGist0000001"), "none");
+  assert.equal(await hint(`${id}/revisions/2`), "none");
+  assert.equal(await hint(`${id}/diff/1..2`), "none");
 });
 
 test("online navigation refreshes unversioned offline-only assets", async () => {

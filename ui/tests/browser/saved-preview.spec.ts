@@ -31,6 +31,14 @@ for (const width of [1280, 390]) {
       return saved;
     })).toBe(true);
 
+    if (width === 1280) {
+      // The service worker keeps the early shell on a document reload.
+      // The saved reader itself can hydrate immediately on a library click.
+      await page.reload({ waitUntil: "commit" });
+      await expect(page.locator('main[aria-busy="true"] .loading-skeleton')).toBeVisible();
+      await expect(page.locator("main:not([aria-busy]) .gist-file-panel")).toHaveCount(2);
+    }
+
     // A new document clears Next's in-memory route cache while keeping the saved
     // gist. Reopen it from the library with the server response still pending.
     await page.goto("/");

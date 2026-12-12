@@ -1,9 +1,9 @@
 import { cookies } from "next/headers";
 import Link from "next/link";
-import { Library } from "../components/Library";
-import { UpNext } from "../components/UpNext";
-import { fetchCurrentSession, fetchMyGists } from "../lib/auth";
-import { TIME_ZONE_COOKIE, validTimeZone } from "../lib/date-groups";
+import { Library } from "../../components/Library";
+import { UpNext } from "../../components/UpNext";
+import { fetchCurrentSession, fetchMyGists } from "../../lib/auth";
+import { TIME_ZONE_COOKIE, validTimeZone } from "../../lib/date-groups";
 
 async function getHomeSession() {
   try {

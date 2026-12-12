@@ -2,7 +2,7 @@
 // and browsers reinstall it only when these bytes change. Raise the revision
 // whenever the policy in proxy.ts allows a new host.
 // Policy revision: 2 (audio served from the API origin).
-// Shell revision: 4 (deferred diagram layout). Raise it when a cached shell
+// Shell revision: 5 (bundled online styles). Raise it when a cached shell
 // asset changes without a code change here, so installs refetch it.
 const SHELL_CACHE = "waveygist-shell";
 const CONTENT_CACHE = "waveygist-content-v1";
@@ -142,6 +142,20 @@ async function hasSavedCopy(url) {
   const gistId = url.pathname.split("/")[1];
   const prefix = `/api/gists/${gistId}/revisions/`;
   return saved.some((request) => new URL(request.url).pathname.startsWith(prefix));
+}
+
+// Keep the early loading shell on a saved article reload. The server can't
+// see the device's cache, so send a hint only for the latest article route.
+async function fetchNavigation(request, url) {
+  if (
+    /^\/[A-Za-z0-9]{16,64}$/.test(url.pathname) &&
+    await hasSavedCopy(url).catch(() => false)
+  ) {
+    const headers = new Headers(request.headers);
+    headers.set("x-wg-saved", "1");
+    return fetch(request, { headers });
+  }
+  return fetch(request);
 }
 
 async function savedRawResponse(url) {
@@ -414,7 +428,7 @@ self.addEventListener("fetch", (event) => {
     request.mode === "navigate" &&
     isOfflineNavigation(url)
   ) {
-    const networkResponse = fetch(request);
+    const networkResponse = fetchNavigation(request, url);
     event.respondWith(navigationResponse(networkResponse, url));
     event.waitUntil(
       networkResponse
