@@ -466,3 +466,46 @@ def test_gallery_markers_and_captions_survive_attachment_publish_and_render(clie
     assert root.xpath(".//img")[0].get("src") == f"{image_url}#{marker}"
     assert root.xpath(".//img")[0].get("alt") == "Lake"
     assert "attachment:" not in rendered["files"]["README.md"]["content"]
+
+
+def test_render_dimensions_follow_snapshot_and_exclude_foreign_svg_and_deleted(client, app):
+    key = make_key(app)
+
+    def upload(data, name):
+        return client.post(
+            "/api/v1/images", headers=auth_header(key),
+            data={"image": _upload_tuple(data, name)},
+        ).get_json()
+
+    first = upload(PNG_1X1, "one.png")
+    second = upload(WEBP_1X1, "two.webp")
+    svg = upload(SVG_2X1, "vector.svg")
+    foreign = second["url"].replace("api.example.com", "other.example.com")
+    content = (
+        f"![One]({first['url']}?x=1#wg-gallery)\n\n![Again]({first['url']})\n\n"
+        f"![Vector]({svg['url']})\n\n![External]({foreign})"
+    )
+    created = create_gist(client, key, content).get_json()
+    route = f"/api/v1/gists/{created['id']}"
+    assert client.get(f"{route}/render").get_json()["raster_dimensions"] == {first["id"]: [1, 1]}
+    updated = client.patch(
+        route, headers=auth_header(key),
+        json={
+            "files": {
+                "README.md": {"content": content},
+                "other.md": {"content": f"![Two]({second['url']})"},
+            },
+            "expected_snapshot_sha256": created["snapshot_sha256"],
+        },
+    )
+    assert updated.status_code == 200
+    latest = client.get(f"{route}/render").get_json()
+    assert latest["raster_dimensions"] == {first["id"]: [1, 1], second["id"]: [1, 1]}
+    old = client.get(f"{route}/revisions/1/render").get_json()
+    assert old["raster_dimensions"] == {first["id"]: [1, 1]}
+    assert old["files"]["README.md"]["content"] == content
+    assert old["snapshot_sha256"] == created["snapshot_sha256"]
+    with gist_connection(app) as conn:
+        conn.execute("update image_assets set deleted_at = 'removed' where public_id = ?", (first["id"],))
+        conn.commit()
+    assert "raster_dimensions" not in client.get(f"{route}/revisions/1/render").get_json()

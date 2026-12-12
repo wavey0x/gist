@@ -576,6 +576,43 @@ def rewrite_attachment_markdown(markdown, assets):
     return markdown
 
 
+def raster_dimensions(conn, app, files):
+    """Resolve inline uploads in this snapshot without touching stored Markdown."""
+    prefix = _image_url(app, "")
+    ids = set()
+    for file in files.values():
+        html = file["rendered_html"]
+        if file["kind"] != "markdown" or "<img" not in html or prefix not in html:
+            continue
+        root = etree.HTML(html)
+        if root is None:
+            continue
+        for node in root.iter("img"):
+            src = node.get("src", "")
+            if src.startswith(prefix):
+                public_id = src[len(prefix):].split("?", 1)[0].split("#", 1)[0]
+                if IMAGE_ID_RE.fullmatch(public_id):
+                    ids.add(public_id)
+
+    result = {}
+    ordered = sorted(ids)
+    for start in range(0, len(ordered), 500):
+        batch = ordered[start:start + 500]
+        placeholders = ",".join("?" for _ in batch)
+        for row in conn.execute(
+            f"""
+            select a.public_id, b.width, b.height
+            from image_assets a join image_blobs b on b.sha256 = a.sha256
+            where a.public_id in ({placeholders})
+              and a.deleted_at is null and b.deleted_at is null
+              and b.mime_type in ('image/png', 'image/jpeg', 'image/webp')
+            """,
+            batch,
+        ):
+            result[row["public_id"]] = [row["width"], row["height"]]
+    return result
+
+
 def get_image_asset(app, public_id):
     if not IMAGE_ID_RE.fullmatch(public_id or ""):
         raise GistError("not_found", "Not found", 404)

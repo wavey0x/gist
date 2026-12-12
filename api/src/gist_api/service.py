@@ -28,6 +28,7 @@ from .images import (
     cleanup_staged_images,
     insert_image_assets,
     plan_image_assets,
+    raster_dimensions,
     stage_images,
 )
 from .markdown import (
@@ -456,6 +457,10 @@ def _revision_body(
                 }
             )
         body["files"][filename] = item
+    if include_rendered:
+        dimensions = raster_dimensions(conn, app, body["files"])
+        if dimensions:
+            body["raster_dimensions"] = dimensions
     if include_history:
         body["history"] = _history_payload(
             app,
