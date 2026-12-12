@@ -276,7 +276,8 @@ http
     };
     if (url.pathname === "/image-counts") return respond(200, imageCounts);
     if (url.pathname === "/health") return respond(200, { ok: true });
-    const signedIn = sessions.includes(req.headers.cookie);
+    const playlist = /^wg_session=playlist-(disabled|0|1|4|6)$/.exec(req.headers.cookie ?? "")?.[1];
+    const signedIn = sessions.includes(req.headers.cookie) || playlist !== undefined;
     const parallel = req.headers.cookie === "wg_session=settings-parallel";
     if (parallel && req.method === "GET") {
       if (url.pathname === "/api/v1/me/gists" && url.searchParams.get("limit") === "1") settingsRequests.add("totals");
@@ -315,12 +316,13 @@ http
     if (url.pathname === "/api/v1/auth/session" && signedIn) {
       return respond(200, {
         name: "Audio Test", key: "test-key", key_prefix: "test",
-        can_generate_audio: true
+        can_generate_audio: playlist !== "disabled"
       });
     }
     if (url.pathname === "/api/v1/me/gists" && signedIn) {
       return respond(200, {
         query: null,
+        playlist_count: Number(playlist) || 0,
         gists: [],
         pagination: { limit: parallel ? 1 : 20, offset: 0, total: parallel ? 42 : 0, next_offset: null },
         stats: { gist_count: parallel ? 42 : 0, revision_count: parallel ? 65 : 0, last_updated_at: null }

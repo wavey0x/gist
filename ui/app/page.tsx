@@ -54,7 +54,9 @@ export default async function Home() {
         </section>
       ) : null}
 
-      {isAuthenticated ? <UpNext /> : null}
+      {session?.can_generate_audio && payload ? (
+        <UpNext initialCount={payload.playlist_count} />
+      ) : null}
 
       <Library
         initialMyGists={payload}

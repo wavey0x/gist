@@ -121,7 +121,7 @@ function remainingFor(
   return { seconds: duration, fraction: 0 };
 }
 
-export function UpNext() {
+export function UpNext({ initialCount }: { initialCount: number }) {
   const queue = useListenQueue();
   const engine = useAudioEngine();
   const [mounted, setMounted] = useState(false);
@@ -240,14 +240,15 @@ export function UpNext() {
     [mounted, queue.items, live?.gistId, live?.revisionNumber, live?.currentTime, live?.duration]
   );
 
-  // The playlist only takes up room when there is something in it. If the
-  // server can't be reached, the saved copy on this device still shows.
-  if (!mounted || (!rows.length && !undo)) {
+  // Reserve exactly the collapsed height until live or locally saved rows arrive.
+  const pending = initialCount > 0 && !rows.length && (!mounted || !queue.loaded);
+  if (!pending && !rows.length && !undo) {
     return null;
   }
 
   const visible = expanded ? rows : rows.slice(0, COLLAPSED_COUNT);
-  const hiddenCount = rows.length - visible.length;
+  const placeholderCount = pending ? Math.min(initialCount, COLLAPSED_COUNT) : 0;
+  const hiddenCount = pending ? initialCount - placeholderCount : rows.length - visible.length;
 
   function remove(item: QueueItem) {
     const index = getListenQueue().items.findIndex((queued) => queued.gist_id === item.gist_id);
@@ -330,8 +331,13 @@ export function UpNext() {
           Playlist
         </h2>
       </header>
-      {rows.length ? (
-        <ol className={`up-next-list${drag ? " up-next-list-dragging" : ""}`}>
+      {rows.length || pending ? (
+        <ol aria-busy={pending} className={`up-next-list${drag ? " up-next-list-dragging" : ""}`}>
+          {Array.from({ length: placeholderCount }, (_, index) => (
+            <li key={index} className="up-next-row" aria-hidden="true">
+              <span className="loading-line loading-line-short" />
+            </li>
+          ))}
           {visible.map(({ item, remaining, updated }, index) => {
             const isCurrent =
               engine.opened &&
@@ -502,9 +508,10 @@ export function UpNext() {
         <button
           type="button"
           className="home-more-button"
+          disabled={pending}
           onClick={() => setExpanded(!expanded)}
         >
-          {expanded ? "Show less" : `Show all ${rows.length}`}
+          {expanded ? "Show less" : `Show all ${pending ? initialCount : rows.length}`}
         </button>
       ) : null}
       {undo ? (

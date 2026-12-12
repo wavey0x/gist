@@ -74,6 +74,7 @@ test("my gists show the author avatar too", async ({ page, context }) => {
       created_at: "2026-11-01T12:00:00Z", updated_at: "2026-11-12T12:00:00Z"
     }],
     pagination: { limit: 20, offset: 0, total: 1, next_offset: null },
+    playlist_count: 0,
     stats: { gist_count: 1, revision_count: 2, last_updated_at: "2026-11-12T12:00:00Z" }
   } }));
   await page.goto("/");

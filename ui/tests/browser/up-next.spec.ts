@@ -228,3 +228,39 @@ test("an empty playlist takes no room", async ({ page }) => {
   await expect(page.getByRole("region", { name: "Library" })).toBeVisible();
   await expect(page.getByRole("region", { name: "Playlist" })).toHaveCount(0);
 });
+
+for (const count of [0, 1, 4, 6]) {
+  test(`slow playlist with ${count} entries keeps the library stationary`, async ({ page, context }) => {
+    await context.addCookies([{ name: "wg_session", value: `playlist-${count}`, url: "http://127.0.0.1:4310" }]);
+    const items = Array.from({ length: count }, (_, i) => item(`GalleryPlaylist${i}`, `Episode ${i}`));
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    await page.route("**/api/me/listen-queue", async route => {
+      await held;
+      await route.fulfill({ json: { items } });
+    });
+    const requested = page.waitForRequest("**/api/me/listen-queue");
+    await page.goto("/");
+    await requested;
+    const top = () => page.locator(".library-bar").evaluate(el => el.getBoundingClientRect().top);
+    const before = await top();
+    const response = page.waitForResponse("**/api/me/listen-queue");
+    try {
+      await expect(page.locator(".up-next-row[aria-hidden]")).toHaveCount(Math.min(count, 4));
+      await expect(page.locator(".up-next")).toHaveCount(count ? 1 : 0);
+    } finally {
+      release();
+    }
+    await response;
+    await expect(page.locator(".up-next-text")).toHaveCount(Math.min(count, 4));
+    expect(await top()).toBe(before);
+  });
+}
+
+test("disabled audio leaves no playlist or placeholder", async ({ page, context }) => {
+  await context.addCookies([{ name: "wg_session", value: "playlist-disabled", url: "http://127.0.0.1:4310" }]);
+  await mockQueue(page, [item(id, "Unavailable")]);
+  await page.goto("/");
+  await expect(page.locator(".library-tabs")).toBeVisible();
+  await expect(page.locator(".up-next")).toHaveCount(0);
+});

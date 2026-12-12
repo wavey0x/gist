@@ -16,6 +16,7 @@ export type MyGistSort = "relevance" | "updated" | "created";
 export type MyGistsPayload = {
   query: string | null;
   gists: MyGistItem[];
+  playlist_count: number;
   pagination: {
     limit: number;
     offset: number;
@@ -62,6 +63,9 @@ export function normalizeMyGistsPayload(payload: unknown): MyGistsPayload {
   const stats = body.stats;
   if (
     !(body.query === null || typeof body.query === "string") ||
+    typeof body.playlist_count !== "number" ||
+    !Number.isSafeInteger(body.playlist_count) ||
+    body.playlist_count < 0 ||
     !Array.isArray(body.gists) ||
     !body.gists.every(isMyGistItem) ||
     !pagination ||
@@ -97,6 +101,7 @@ export function normalizeMyGistsPayload(payload: unknown): MyGistsPayload {
   return {
     query: body.query,
     gists: body.gists,
+    playlist_count: body.playlist_count,
     pagination: {
       limit: pagination.limit,
       offset: pagination.offset,
