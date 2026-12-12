@@ -9,6 +9,12 @@ async function codeOverflows(page: import("@playwright/test").Page, selector: st
   );
 }
 
+async function revealActions(block: import("@playwright/test").Locator) {
+  if (await block.evaluate(() => matchMedia("(hover: none), (pointer: coarse)").matches)) {
+    await block.locator("pre").first().tap({ position: { x: 15, y: 12 } });
+  }
+}
+
 async function captureClipboard(page: import("@playwright/test").Page) {
   await page.addInitScript(() => {
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
@@ -36,6 +42,7 @@ test("copies exact block text regardless of wrapping and reports clipboard failu
   await captureClipboard(page);
   await page.goto("/GalleryCodeWrap01");
   const block = page.locator(".code-wrap-block").first();
+  await revealActions(block);
   const copy = block.getByRole("button", { name: "Copy code block 1" });
   const expected = `const value = "${"abcdefghij".repeat(35)}";\n\n\t<tag> & \`literal\` $(text)\n`;
   await copy.click();
@@ -54,11 +61,13 @@ test("copies exact block text regardless of wrapping and reports clipboard failu
 test("copies a source file in rendered and raw views without line numbers", async ({ page }) => {
   await captureClipboard(page);
   await page.goto("/GalleryCodePatch01");
+  await revealActions(page.locator(".gist-code-container"));
   const copy = page.getByRole("button", { name: "Copy twocrypto-math.patch", exact: true });
   const expected = `diff --git a/example.vy b/example.vy\n+MIN_A: constant(uint256) = ${"N_CONS*N_CONS*".repeat(24)}\n`;
   await copy.click();
   expect(await page.evaluate(() => localStorage.getItem("test-copied-code"))).toBe(expected);
   await page.getByRole("button", { name: "View raw file" }).click();
+  await revealActions(page.locator(".raw-viewer"));
   await copy.click();
   expect(await page.evaluate(() => localStorage.getItem("test-copied-code"))).toBe(expected);
   await expect(page.getByRole("status")).toHaveText("Copied");
@@ -73,7 +82,7 @@ test("wraps only the selected Markdown code block", async ({ page }) => {
   await expect(blocks).toHaveCount(2);
   const first = blocks.first();
   const second = blocks.nth(1);
-  const toggle = first.getByRole("button", { name: "Wrap lines in code block 1" });
+  const toggle = first.getByRole("button", { name: "Wrap lines in code block 1", includeHidden: true });
   await expect(toggle.locator("svg")).toHaveCount(1);
   await expect(toggle).toHaveText("");
   const touch = await page.evaluate(() =>
@@ -103,6 +112,7 @@ test("wraps only the selected Markdown code block", async ({ page }) => {
 
 test("shares one file's wrap choice between source and raw views", async ({ page }) => {
   await page.goto("/GalleryCodePatch01");
+  await revealActions(page.locator(".gist-code-container"));
   const toggle = page.getByRole("button", { name: "Wrap lines in twocrypto-math.patch" });
   await expect(page.locator(".toolbar").getByRole("button", { name: /Wrap/ })).toHaveCount(0);
   await expect(page.locator(".gist-code-content .highlight-source-diff .pl-mi1")).toBeVisible();
@@ -112,6 +122,7 @@ test("shares one file's wrap choice between source and raw views", async ({ page
   expect(await codeOverflows(page, ".gist-code-view")).toBe(false);
 
   await page.getByRole("button", { name: "View raw file" }).click();
+  await revealActions(page.locator(".raw-viewer"));
   await expect(toggle).toHaveAttribute("aria-pressed", "true");
   await expect(page.locator(".raw-viewer pre.code-lines")).toHaveCSS("white-space", "pre-wrap");
   expect(await codeOverflows(page, ".raw-viewer .gist-code-view")).toBe(false);
@@ -212,6 +223,7 @@ test.describe("offline reader", () => {
       await expect(page.locator(".gist-code-content .highlight-source-diff .pl-mi1")).toBeVisible();
       const markdown = page.locator('.gist-file-panel[data-gist-filename="README.md"]');
       const markdownWrap = markdown.getByRole("button", { name: "Wrap lines in code block 1" });
+      await revealActions(markdown.locator(".code-wrap-block").first());
       await markdownWrap.click();
       await markdown.getByRole("button", { name: "Copy code block 1" }).click();
       expect(await page.evaluate(() => localStorage.getItem("test-copied-code"))).toBe(await markdown.locator("pre").textContent());

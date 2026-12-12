@@ -9,6 +9,7 @@ const number = (page: Page, line: number, prefix = "") =>
   page.locator(`[id="${prefix}L${line}"] > .code-line-number`);
 
 test("every line carries its own number, level with its text", async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 740 });
   await page.goto(single);
   await expect(page.locator(".code-line")).toHaveCount(80);
   for (const line of [1, 5, 11, 80]) {
@@ -33,6 +34,7 @@ test("numbers are never part of the text", async ({ page }) => {
 });
 
 test("a click selects a line, shift-click a block, and the address follows", async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 740 });
   await page.goto(single);
   await number(page, 8).click();
   await expect(page).toHaveURL(`${single}#L8`);
@@ -79,8 +81,9 @@ test("out-of-range and reversed links are tolerated", async ({ page }) => {
   expect(await selected(page)).toEqual([]);
 });
 
-test("the link button copies the address shown, with the revision only on a revision page", async ({ page, context }) => {
-  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+test("the link button copies the address shown, with the revision only on a revision page", async ({ page, context, browserName }) => {
+  await page.setViewportSize({ width: 1100, height: 740 });
+  await context.grantPermissions(browserName === "webkit" ? ["clipboard-read"] : ["clipboard-read", "clipboard-write"]);
   await page.goto(single);
   await number(page, 8).click();
   await number(page, 9).click({ modifiers: ["Shift"] });
@@ -98,7 +101,11 @@ test("the link button copies the address shown, with the revision only on a revi
 test("numbers and the highlight survive wrapping", async ({ page }) => {
   await page.setViewportSize({ width: 900, height: 700 });
   await page.goto(single);
-  await page.locator(".gist-code-container").hover();
+  if (await page.evaluate(() => matchMedia("(hover: none), (pointer: coarse)").matches)) {
+    await page.locator('[id="L2"]').tap();
+  } else {
+    await page.locator(".gist-code-container").hover();
+  }
   await page.getByRole("button", { name: "Wrap lines in vault.py" }).click();
   await expect(page.locator(".gist-code-view")).toHaveAttribute("data-code-wrap", "true");
   await page.evaluate(() => { location.hash = "#L20"; });
@@ -124,6 +131,7 @@ test("numbers and the highlight survive wrapping", async ({ page }) => {
 });
 
 test("a file link in a multi-file gist expands the file and selects its lines", async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 740 });
   await page.goto(multi);
   await page.getByRole("button", { name: "Collapse vault.py" }).click();
   await expect(page.locator('[id="file-vault-py-L3"]')).toHaveCount(0);
