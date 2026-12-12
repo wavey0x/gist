@@ -1,3 +1,4 @@
+import { stylesheets } from "../scripts/reader-styles.mjs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
@@ -165,10 +166,10 @@ test("the static offline shell has syntax-valid external assets", () => {
 });
 
 test("online and offline readers share product styles and player markup", () => {
-  const online = [...rootLayout.matchAll(/import "\.\.\/public\/(.+?\.css)";/g)];
+  assert.match(rootLayout, /reader-styles.generated.json/);
   const offline = [...shellHtml.matchAll(/href="\/(.+?\.css)"/g)];
   assert.deepEqual(
-    online.map(match => match[1]),
+    stylesheets,
     offline.map(match => match[1]).filter(name => name !== "offline-shell.css")
   );
   assert.doesNotMatch(shellStyles, /\.article-audio-overlay\s*\{/);

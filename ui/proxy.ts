@@ -1,4 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { href as readerStyles } from "./lib/reader-styles.generated.json";
+import { SESSION_COOKIE_NAME } from "./lib/auth";
 import { resolveApiBaseUrl } from "./lib/api-base";
 
 export function proxy(request: NextRequest) {
@@ -24,13 +26,14 @@ export function proxy(request: NextRequest) {
   ].join("; ");
 
   const requestHeaders = new Headers(request.headers);
-  // The gist layout also wraps diffs and pinned revisions. Only the bare
-  // article URL can wait for the latest revision before streaming.
+  // Only a new, signed-out document can wait above the loading boundary.
+  // Ignore any incoming hint about the document type.
   requestHeaders.delete("x-wg-article-document");
   if (
     request.method === "GET" &&
     requestHeaders.get("sec-fetch-dest") === "document" &&
     !requestHeaders.has("x-wg-saved") &&
+    !request.cookies.has(SESSION_COOKIE_NAME) &&
     /^\/[A-Za-z0-9]{16,64}$/.test(request.nextUrl.pathname)
   ) {
     requestHeaders.set("x-wg-article-document", "1");
@@ -44,6 +47,9 @@ export function proxy(request: NextRequest) {
     }
   });
 
+  if (requestHeaders.has("x-wg-article-document")) {
+    response.headers.set("Link", `<${readerStyles}>; rel=preload; as=style`);
+  }
   response.headers.set("Content-Security-Policy", csp);
   response.headers.set("X-Content-Type-Options", "nosniff");
   response.headers.set("Referrer-Policy", "no-referrer");

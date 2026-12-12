@@ -1,14 +1,7 @@
 import { Suspense } from "react";
 import type { Metadata, Viewport } from "next";
 import { headers } from "next/headers";
-import "katex/dist/katex.min.css";
-// Match the cascade in the offline reader, which loads these files directly.
-import "../public/github-markdown.css";
-import "../public/markdown-theme.css";
-import "../public/app.css";
-import "../public/syntax.css";
-import "../public/vendor/photoswipe/photoswipe.css";
-import "../public/gallery-viewer.css";
+import styles from "../lib/reader-styles.generated.json";
 import { AppHeader } from "../components/AppHeader";
 import { MiniPlayer } from "../components/MiniPlayer";
 import { PullRefresh } from "../components/PullRefresh";
@@ -122,7 +115,9 @@ export default async function RootLayout({
 }: Readonly<{
   children: React.ReactNode;
 }>) {
-  const nonce = (await headers()).get("x-nonce") ?? undefined;
+  const request = await headers();
+  const nonce = request.get("x-nonce") ?? undefined;
+  const firstRead = request.has("x-wg-article-document");
 
   return (
     <html lang="en" suppressHydrationWarning>
@@ -135,6 +130,20 @@ export default async function RootLayout({
           suppressHydrationWarning
           dangerouslySetInnerHTML={{ __html: themeScript }}
         />
+        {firstRead ? (
+          <>
+            <style nonce={nonce} dangerouslySetInnerHTML={{ __html: styles.css }} />
+            <link rel="stylesheet" href={styles.href} media="print" id="reader-styles" suppressHydrationWarning />
+            <script nonce={nonce} dangerouslySetInnerHTML={{ __html: `
+              (() => {
+                const link = document.getElementById("reader-styles");
+                const apply = () => { link.media = "all"; };
+                if (link.sheet) apply();
+                else link.addEventListener("load", apply, { once: true });
+              })();` }} />
+            <noscript><link rel="stylesheet" href={styles.href} /></noscript>
+          </>
+        ) : <link rel="stylesheet" href={styles.href} />}
       </head>
       <body>
         <Suspense fallback={<header className="app-header" aria-busy="true" />}>

@@ -16,7 +16,7 @@ type MathRendererProps = {
 };
 
 async function loadKatex(): Promise<KatexApi> {
-  const katexModule = await import("katex");
+  const katexModule = await import("../lib/katex");
   return katexModule.default;
 }
 

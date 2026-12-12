@@ -23,3 +23,6 @@ for (const [from, to] of [
 ]) {
   await copyFile(new URL(from, maplibreSource), new URL(to, maplibreTarget));
 }
+
+const { prepareReaderStyles } = await import("./reader-styles.mjs");
+await prepareReaderStyles();

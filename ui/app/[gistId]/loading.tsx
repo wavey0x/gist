@@ -4,6 +4,9 @@ import { getSiteChromeConfig } from "../../lib/site-config";
 
 export default async function Loading() {
   const request = await headers();
+  // The layout has already waited for this public article. A large inline
+  // stylesheet can flush the response just before React emits the text.
+  if (request.has("x-wg-article-document")) return null;
   // Only a controlled document has the saved hint. Run inside the streamed
   // fallback, before React is ready. Removing the fallback removes the copy.
   const preview = request.get("x-wg-saved") === "1" ? (

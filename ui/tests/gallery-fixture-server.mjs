@@ -157,6 +157,8 @@ const filesFor = (id) =>
         "README.md": `<h1>Reader</h1><p><a href="#diagram">Jump to chart</a></p>${"<p>Read the rest of the section.</p>".repeat(85)}<h2 id="diagram">Chart</h2>${mermaidHtml}`,
         "notes.md": mermaidHtml
       }
+    : id === "GalleryMath00001"
+    ? { "README.md": '<p><span class="math-render js-math-render math-inline"><span class="math-render-fallback">$x^2$</span><span class="math-render-output"></span></span></p>' }
     : id.startsWith("GalleryDelay")
     ? { "README.md": "<h1>Reading</h1>" + "<p>Timing fixture.</p>".repeat(40) }
     : id === "GalleryMermaid01"

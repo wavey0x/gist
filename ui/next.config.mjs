@@ -4,6 +4,10 @@ const nextConfig = {
   async headers() {
     return [
       {
+        source: "/reader-:hash([0-9a-f]{16}).css",
+        headers: [{ key: "Cache-Control", value: "public, max-age=31536000, immutable" }]
+      },
+      {
         source: "/sw.js",
         headers: [
           {
