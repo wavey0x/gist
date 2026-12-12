@@ -10,7 +10,8 @@ const audioPath = `/api/v1/gists/${offlineAudioId}/revisions/1/narration`;
 // gist comes first and only gains its recording when a test asks for it.
 const budgetIds = [5, 1, 2, 3, 4].map((number) => `GalleryAudioBudget0${number}`);
 const budgetNarrationPath = /^\/api\/v1\/gists\/(GalleryAudioBudget0[1-5])\/revisions\/1\/narration(\/file)?$/;
-const sessions = ["wg_session=audio-test", "wg_session=audio-budget"];
+const sessions = ["wg_session=audio-test", "wg_session=audio-budget", "wg_session=settings-parallel"];
+const settingsRequests = new Set();
 let budgetNarrations = 4;
 let pendingAudio;
 let releaseAudio;
@@ -276,6 +277,19 @@ http
     if (url.pathname === "/image-counts") return respond(200, imageCounts);
     if (url.pathname === "/health") return respond(200, { ok: true });
     const signedIn = sessions.includes(req.headers.cookie);
+    const parallel = req.headers.cookie === "wg_session=settings-parallel";
+    if (parallel && req.method === "GET") {
+      if (url.pathname === "/api/v1/me/gists" && url.searchParams.get("limit") === "1") settingsRequests.add("totals");
+      if (url.pathname === "/api/v1/me/notification-settings") settingsRequests.add("notifications");
+      if (url.pathname === "/api/v1/auth/session") {
+        // Fail a serial settings load without relying on UI timing.
+        for (let i = 0; i < 100 && settingsRequests.size < 2; i++) {
+          await new Promise(resolve => setTimeout(resolve, 20));
+        }
+        if (settingsRequests.size !== 2) return respond(503, {});
+        settingsRequests.clear();
+      }
+    }
     if (url.pathname === "/audio-budget/hold") {
       pendingAudio = new Promise(resolve => { releaseAudio = resolve; });
       return respond(200, { ok: true });
@@ -308,8 +322,8 @@ http
       return respond(200, {
         query: null,
         gists: [],
-        pagination: { limit: 20, offset: 0, total: 0, next_offset: null },
-        stats: { gist_count: 0, revision_count: 0, last_updated_at: null }
+        pagination: { limit: parallel ? 1 : 20, offset: 0, total: parallel ? 42 : 0, next_offset: null },
+        stats: { gist_count: parallel ? 42 : 0, revision_count: parallel ? 65 : 0, last_updated_at: null }
       });
     }
     if (url.pathname === "/api/v1/me/offline-manifest" && req.headers.cookie === "wg_session=audio-budget") {

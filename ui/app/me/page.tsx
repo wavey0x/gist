@@ -21,15 +21,12 @@ export const metadata: Metadata = {
 };
 
 export default async function MePage() {
-  const session = await fetchCurrentSession();
-  if (!session) {
-    redirect("/login");
-  }
-  const [payload, notificationSettings] = await Promise.all([
-    fetchMyGists(),
+  const [session, payload, notificationSettings] = await Promise.all([
+    fetchCurrentSession(),
+    fetchMyGists({ limit: 1 }),
     fetchNotificationSettings()
   ]);
-  if (!payload || !notificationSettings) {
+  if (!session || !payload || !notificationSettings) {
     redirect("/login");
   }
 
