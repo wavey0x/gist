@@ -44,6 +44,7 @@ export type OfflineSettingsRecord = {
   enabled: boolean;
   byteLimit: number;
   accountMarker: string | null;
+  syncComplete: boolean;
   lastReconciledAt: string | null;
   targetCount: number;
 };
@@ -156,6 +157,7 @@ function defaultSettings(): OfflineSettingsRecord {
     enabled: true,
     byteLimit: DEFAULT_OFFLINE_BYTE_LIMIT,
     accountMarker: null,
+    syncComplete: false,
     lastReconciledAt: null,
     targetCount: 0
   };
@@ -230,6 +232,7 @@ async function readSettings() {
     )
       ? (record.byteLimit as number)
       : DEFAULT_OFFLINE_BYTE_LIMIT,
+    syncComplete: record.syncComplete === true,
     accountMarker:
       typeof record.accountMarker === "string" ? record.accountMarker : null,
     lastReconciledAt:
@@ -1111,7 +1114,7 @@ async function clearAccountScopedEntries() {
   }
   await clearAudioAttempts();
   const settings = await readSettings();
-  await writeSettings({ ...settings, accountMarker: null, targetCount: 0 });
+  await writeSettings({ ...settings, accountMarker: null, syncComplete: false, targetCount: 0 });
 }
 
 async function removeSupersededAccountEntries(manifest: OfflineManifest) {
@@ -1169,9 +1172,21 @@ async function refreshIncompleteSavedGists(byteLimit: number, signal: AbortSigna
   }
 }
 
-async function performReconciliation(signal: AbortSignal) {
+function isFresh(settings: OfflineSettingsRecord) {
+  if (!settings.syncComplete || !settings.lastReconciledAt) return false;
+  const age = Date.now() - Date.parse(settings.lastReconciledAt);
+  return age >= 0 && age < STALE_RECONCILIATION_MS;
+}
+
+async function performReconciliation(signal: AbortSignal, startupMarker: string | null) {
   const settings = await readSettings();
   if (!settings.enabled || signal.aborted) {
+    return;
+  }
+
+  // Read inside the cross-tab lock. Another tab may have just finished.
+  if (startupMarker && settings.accountMarker === startupMarker && isFresh(settings)) {
+    notifyLibraryChanged();
     return;
   }
 
@@ -1184,6 +1199,8 @@ async function performReconciliation(signal: AbortSignal) {
   });
   let reachedServer = false;
   try {
+    // A closed tab or a failed update must leave the next startup retryable.
+    if (settings.syncComplete) await writeSettings({ ...settings, syncComplete: false });
     await auditOfflineStorage();
     signal.throwIfAborted();
     const response = await fetch("/api/me/offline-manifest", {
@@ -1200,6 +1217,7 @@ async function performReconciliation(signal: AbortSignal) {
       await refreshIncompleteSavedGists(settings.byteLimit, signal);
       await writeSettings({
         ...(await readSettings()),
+        syncComplete: true,
         lastReconciledAt: new Date().toISOString(),
         targetCount: (await readEntries()).filter(
           (entry) => entry.kind === "gist" && entry.recentlyViewed
@@ -1222,6 +1240,9 @@ async function performReconciliation(signal: AbortSignal) {
     signal.throwIfAborted();
 
     const refreshedSettings = await readSettings();
+    if (refreshedSettings.accountMarker !== manifest.account_marker) {
+      await writeSettings({ ...refreshedSettings, accountMarker: manifest.account_marker });
+    }
     const targetCount = manifestTargetCount(manifest, await readEntries());
     setRuntimeState({ total: manifest.gists.length });
     let completed = 0;
@@ -1270,9 +1291,16 @@ async function performReconciliation(signal: AbortSignal) {
     }
     await auditOfflineStorage();
     signal.throwIfAborted();
+    const entries = await readEntries();
+    const keys = new Set(entries.map(entry => entry.key));
+    const incomplete = entries.some(entry =>
+      entry.imageIds?.some(id => !keys.has(imageEntryKey(id)))
+    );
     await writeSettings({
       ...(await readSettings()),
       accountMarker: manifest.account_marker,
+      syncComplete: !updateFailed && !audio.failed && !runtimeState.storageFull &&
+        !audio.leftOut && !incomplete && entries.filter(entry => entry.kind === "gist").length >= targetCount,
       lastReconciledAt: manifest.generated_at,
       targetCount
     });
@@ -1318,7 +1346,7 @@ async function withSyncLock(signal: AbortSignal, sync: () => Promise<void>) {
   }
 }
 
-export function reconcileOfflineLibrary() {
+export function reconcileOfflineLibrary(startupMarker: string | null = null) {
   if (!offlineSupported()) {
     return Promise.resolve();
   }
@@ -1330,8 +1358,10 @@ export function reconcileOfflineLibrary() {
       do {
         reconciliationRequested = false;
         await withSyncLock(controller.signal, () =>
-          performReconciliation(controller.signal)
+          performReconciliation(controller.signal, startupMarker)
         );
+        // An explicit request during a startup check always gets a full pass.
+        startupMarker = null;
       } while (reconciliationRequested && !controller.signal.aborted);
     })().finally(
       () => {
@@ -1351,7 +1381,7 @@ async function stopActiveReconciliation() {
   await reconciliationPromise?.catch(() => undefined);
 }
 
-export async function initializeOfflineLibrary() {
+export async function initializeOfflineLibrary(accountMarker: string | null) {
   if (!offlineSupported()) {
     return;
   }
@@ -1359,7 +1389,7 @@ export async function initializeOfflineLibrary() {
   notifyLibraryChanged();
   if (settings.enabled) {
     void navigator.storage?.persist?.().catch(() => false);
-    await reconcileOfflineLibrary();
+    await reconcileOfflineLibrary(accountMarker);
   }
 }
 
@@ -1368,13 +1398,7 @@ export async function reconcileIfStale() {
     return;
   }
   const settings = await readSettings();
-  const last = settings.lastReconciledAt
-    ? Date.parse(settings.lastReconciledAt)
-    : 0;
-  if (
-    settings.enabled &&
-    (Number.isNaN(last) || Date.now() - last >= STALE_RECONCILIATION_MS)
-  ) {
+  if (settings.enabled && !isFresh(settings) && !reconciliationPromise) {
     await reconcileOfflineLibrary();
   }
 }

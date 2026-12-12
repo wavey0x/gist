@@ -264,3 +264,25 @@ test("disabled audio leaves no playlist or placeholder", async ({ page, context 
   await expect(page.locator(".library-tabs")).toBeVisible();
   await expect(page.locator(".up-next")).toHaveCount(0);
 });
+
+test("only the same account restores a pending offline reorder", async ({ page, context }) => {
+  const queue = await mockQueue(page, [
+    item("QueueFirst000001", "First listen"),
+    item("QueueSecond00001", "Second listen")
+  ]);
+  await page.goto("/");
+  await expect(page.locator(".up-next-title").first()).toHaveText("First listen");
+  await page.route("**/api/me/listen-queue", route =>
+    route.request().method() === "PUT" ? route.abort() : route.fallback()
+  );
+  await page.getByRole("button", { name: "Reorder First listen" }).press("ArrowDown");
+  await page.reload();
+  await expect(page.locator(".up-next-title").first()).toHaveText("Second listen");
+  await context.addCookies([{ name: "wg_session", value: "audio-budget", url: "http://127.0.0.1:4310" }]);
+  await page.unroute("**/api/me/listen-queue");
+  const other = await mockQueue(page, [item("QueueOther000001", "Other account")]);
+  await page.reload();
+  await expect(page.locator(".up-next-title")).toHaveText(["Other account"]);
+  expect(other.puts).toEqual([]);
+  expect(queue.puts).toEqual([]);
+});

@@ -3,6 +3,7 @@ import { fetchCurrentSession } from "../lib/auth";
 import { StandaloneAppControls } from "./StandaloneAppControls";
 import { ConnectivityIndicator } from "./ConnectivityIndicator";
 import { OfflineIdentityRecorder } from "./OfflineIdentityRecorder";
+import { PwaRuntime } from "./PwaRuntime";
 import { ThemeToggle } from "./ThemeToggle";
 import { StandaloneBackButton } from "./StandaloneBackButton";
 
@@ -19,6 +20,7 @@ export async function AppHeader() {
 
   return (
     <header className="app-header">
+      <PwaRuntime accountMarker={session?.account_marker ?? null} />
       <OfflineIdentityRecorder
         identity={
           session

@@ -20,6 +20,7 @@ export type SessionIdentity = {
   name: string;
   key: string;
   key_prefix: string;
+  account_marker: string;
   can_generate_audio: boolean;
   github_login?: string;
   avatar_url?: string;
@@ -70,6 +71,8 @@ function isSessionIdentity(value: unknown): value is SessionIdentity {
     typeof identity.name === "string" &&
     typeof identity.key === "string" &&
     typeof identity.key_prefix === "string" &&
+    typeof identity.account_marker === "string" &&
+    /^[a-f0-9]{64}$/.test(identity.account_marker) &&
     typeof identity.can_generate_audio === "boolean" &&
     (identity.github_login === undefined ||
       typeof identity.github_login === "string") &&

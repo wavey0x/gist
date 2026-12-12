@@ -153,6 +153,7 @@ test("a library over its storage limit keeps one set of recordings", async ({ pa
 
   // Leave less than one recording of room, then let a fifth recording arrive.
   await fillLibrary(page, Math.floor(size / 2));
+  await makeSyncStale(page);
   await fetch(`${fixture}/audio-budget/narrations?count=5`);
   await page.reload();
   const warm = await syncSettled(page, 2);
@@ -199,7 +200,10 @@ test("a library over its storage limit keeps one set of recordings", async ({ pa
 test("tabs that sync together fetch each recording once", async ({ page, context }) => {
   const second = await context.newPage();
   await Promise.all([page.goto("/me"), second.goto("/me")]);
-  const library = await syncSettled(page, 2);
+  const library = await syncSettled(page, 1);
+  await Promise.all([page.reload(), second.reload()]);
+  await expect(second.locator(".offline-settings-status")).toContainText("5 gists available");
+  expect((await audioStats()).manifests).toBe(1);
   expect(savedRecordings(library)).toEqual([1, 2, 3, 4].map(recording));
   expect((await audioStats()).downloads).toEqual(
     Object.fromEntries([1, 2, 3, 4].map((number) => [`GalleryAudioBudget0${number}`, 1]))
@@ -267,7 +271,11 @@ test("a second tab preserves a recording between the cache and index writes", as
       (await navigator.locks.query()).pending?.some(lock => lock.name === "waveygist:offline-sync")
     )).toBe(true);
   } finally { release(); }
-  expect(savedRecordings(await syncSettled(page, 2))).toEqual([1, 2, 3, 4].map(recording));
+  expect(savedRecordings(await syncSettled(page, 1))).toEqual([1, 2, 3, 4].map(recording));
+  await expect.poll(() => page.evaluate(async () =>
+    (await navigator.locks.query()).held?.some(lock => lock.name === "waveygist:offline-sync")
+  )).toBe(false);
+  expect((await audioStats()).manifests).toBe(1);
   expect((await audioStats()).downloads.GalleryAudioBudget01).toBe(1);
 });
 
@@ -314,4 +322,36 @@ test("playback in a second tab shares the origin download", async ({ page, conte
   }
   await expect.poll(() => player.locator("audio").evaluate((node: HTMLAudioElement) => node.currentTime)).toBeGreaterThan(0);
   expect((await audioStats()).downloads.GalleryAudioBudget05).toBe(1);
+});
+
+test("fresh syncs retry after a failed reconnect, a change of account or a 401", async ({ page, context }) => {
+  await page.addInitScript(() => {
+    const original = window.fetch.bind(window);
+    window.fetch = async (resource, options) => {
+      if (sessionStorage.getItem("failManifest") && String(resource).endsWith("/offline-manifest")) {
+        throw new TypeError("connection lost");
+      }
+      return original(resource, options);
+    };
+  });
+  await page.goto("/me");
+  const first = await syncSettled(page, 1);
+  await page.evaluate(() => {
+    sessionStorage.setItem("failManifest", "1");
+    window.dispatchEvent(new Event("online"));
+  });
+  await expect(page.locator(".offline-settings-status")).toContainText("Couldn’t update");
+  expect(savedRecordings((await readLibrary(page))!)).toEqual(savedRecordings(first));
+  await page.evaluate(() => sessionStorage.removeItem("failManifest"));
+  await page.reload();
+  await syncSettled(page, 2);
+
+  // Both fixtures use the same display name and different account markers.
+  await context.addCookies([{ name: "wg_session", value: "audio-test", url: app }]);
+  await page.reload();
+  await expect.poll(async () => savedRecordings((await readLibrary(page))!))
+    .toEqual(["audio:GalleryAudioOffline01:1"]);
+  await context.clearCookies();
+  await page.goto("/");
+  await expect.poll(async () => savedRecordings((await readLibrary(page))!)).toEqual([]);
 });

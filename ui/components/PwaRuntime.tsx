@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useLayoutEffect } from "react";
+import { bindListenQueueAccount } from "../lib/listen-queue";
 import {
   initializeOfflineLibrary,
   reconcileIfStale,
@@ -9,12 +10,17 @@ import {
 import { syncThemeColor } from "../lib/theme-color";
 import { registerServiceWorker } from "../lib/web-push";
 
-export function PwaRuntime() {
+export function PwaRuntime({ accountMarker }: { accountMarker: string | null }) {
+  // Bind the cached order before playlist subscriptions and effects run.
+  useLayoutEffect(() => {
+    if (accountMarker) bindListenQueueAccount(accountMarker);
+  }, [accountMarker]);
+
   useEffect(() => {
     let active = true;
 
     void registerServiceWorker()
-      .then(() => (active ? initializeOfflineLibrary() : undefined))
+      .then(() => (active ? initializeOfflineLibrary(accountMarker) : undefined))
       .catch(() => undefined);
 
     function handleVisibilityChange() {
@@ -43,7 +49,7 @@ export function PwaRuntime() {
       document.removeEventListener("visibilitychange", handleVisibilityChange);
       window.removeEventListener("online", handleOnline);
     };
-  }, []);
+  }, [accountMarker]);
 
   return null;
 }

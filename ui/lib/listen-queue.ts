@@ -37,6 +37,7 @@ export type ListenQueueState = {
 
 const STORAGE_KEY = "waveygist:listen-queue:v1";
 const DIRTY_KEY = "waveygist:listen-queue-dirty:v1";
+const ACCOUNT_KEY = "waveygist:listen-queue-account:v1";
 const ENDPOINT = "/api/me/listen-queue";
 
 const SERVER_STATE: ListenQueueState = {
@@ -48,10 +49,41 @@ const SERVER_STATE: ListenQueueState = {
 
 let state: ListenQueueState = SERVER_STATE;
 let hydrated = false;
+let account: string | null = null;
 let version = 0;
 let writeChain: Promise<void> = Promise.resolve();
 let refreshing: Promise<void> | null = null;
 const listeners = new Set<() => void>();
+
+// The cached order can contain unsent edits. Never replay them for a different
+// account, including when a second tab has changed the session.
+export function bindListenQueueAccount(marker: string) {
+  if (account === marker) return;
+  account = marker;
+  try {
+    const previous = localStorage.getItem(ACCOUNT_KEY);
+    if (previous && previous !== marker) {
+      localStorage.removeItem(STORAGE_KEY);
+      localStorage.removeItem(DIRTY_KEY);
+    }
+    localStorage.setItem(ACCOUNT_KEY, marker);
+  } catch {
+    // The live queue works without browser storage.
+  }
+  hydrated = false;
+  version++;
+  state = SERVER_STATE;
+  emit();
+}
+
+function accountChanged() {
+  try {
+    const current = localStorage.getItem(ACCOUNT_KEY);
+    return !!(current && account && current !== account);
+  } catch {
+    return false;
+  }
+}
 
 function isQueueItem(value: unknown): value is QueueItem {
   if (!value || typeof value !== "object") {
@@ -85,7 +117,7 @@ function emit() {
 
 function setState(next: Partial<ListenQueueState>) {
   state = { ...state, ...next };
-  if (next.items) {
+  if (next.items && !accountChanged()) {
     try {
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ items: state.items }));
     } catch {
@@ -96,6 +128,7 @@ function setState(next: Partial<ListenQueueState>) {
 }
 
 function markDirty(dirty: boolean) {
+  if (accountChanged()) return;
   try {
     if (dirty) {
       window.localStorage.setItem(DIRTY_KEY, "1");
@@ -116,7 +149,7 @@ function isDirty() {
 }
 
 function hydrateFromCache() {
-  if (hydrated || typeof window === "undefined") {
+  if (hydrated || typeof window === "undefined" || accountChanged()) {
     return;
   }
   hydrated = true;
@@ -157,6 +190,7 @@ function handleUnavailable(status: number) {
 }
 
 async function putOrder(gistIds: string[], startedAt: number) {
+  if (accountChanged()) return;
   try {
     const response = await fetch(ENDPOINT, {
       method: "PUT",
@@ -194,6 +228,7 @@ function commit(items: QueueItem[]) {
 }
 
 export function refreshListenQueue(signal?: AbortSignal) {
+  if (accountChanged()) return Promise.resolve();
   hydrateFromCache();
   if (refreshing) {
     return refreshing;

@@ -3,7 +3,6 @@ import { headers } from "next/headers";
 import "katex/dist/katex.min.css";
 import { AppHeader } from "../components/AppHeader";
 import { MiniPlayer } from "../components/MiniPlayer";
-import { PwaRuntime } from "../components/PwaRuntime";
 import { PullRefresh } from "../components/PullRefresh";
 import { resolveApiBaseUrl } from "../lib/api-base";
 import { THEME_COLORS } from "../lib/theme-color";
@@ -136,7 +135,6 @@ export default async function RootLayout({
         />
       </head>
       <body>
-        <PwaRuntime />
         <AppHeader />
         {children}
         <MiniPlayer />

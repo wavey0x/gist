@@ -318,6 +318,7 @@ http
     if (url.pathname === "/api/v1/auth/session" && signedIn) {
       return respond(200, {
         name: "Audio Test", key: "test-key", key_prefix: "test",
+        account_marker: (req.headers.cookie === "wg_session=audio-budget" ? "e" : "c").repeat(64),
         can_generate_audio: playlist !== "disabled"
       });
     }
