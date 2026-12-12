@@ -22,7 +22,7 @@ test("a fresh article is readable in the original HTML with bundled styles and s
   );
 });
 
-test("the page, layout and metadata share one latest read and skip it on history routes", async ({ request }) => {
+test("the article and metadata share one latest read and skip it on history routes", async ({ request }) => {
   const before = await loads();
   const response = await request.get(article, { headers: documentHeaders });
   expect(await response.text()).toContain("Audio article");
@@ -86,4 +86,18 @@ test("math still loads the renderer and its styles together", async ({ page }) =
   await expect(page.locator(".math-render")).toHaveAttribute("data-math-state", "rendered");
   await expect(page.locator(".katex-html")).toBeVisible();
   await expect(page.locator(".katex")).toHaveCSS("font-family", /KaTeX_Main/);
+});
+
+test.describe("direct article HTML", () => {
+  test.use({ javaScriptEnabled: false });
+
+  test("the reader and header are visible without a script to reveal them", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/GalleryDelay0400");
+    await expect(page.getByRole("link", { name: "waveygist home" })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Log in" })).toBeVisible();
+    const title = page.getByRole("heading", { name: "Reading" });
+    await expect(title).toBeVisible();
+    await expect(title).toHaveCSS("font-size", "26px");
+  });
 });

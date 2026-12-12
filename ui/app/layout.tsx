@@ -118,6 +118,13 @@ export default async function RootLayout({
   const request = await headers();
   const nonce = request.get("x-nonce") ?? undefined;
   const firstRead = request.has("x-wg-article-document");
+  // Keep the gesture indicator with the real header, outside its placeholder.
+  const header = (
+    <>
+      <AppHeader />
+      <PullRefresh />
+    </>
+  );
 
   return (
     <html lang="en" suppressHydrationWarning>
@@ -146,11 +153,11 @@ export default async function RootLayout({
         ) : <link rel="stylesheet" href={styles.href} />}
       </head>
       <body>
-        <Suspense fallback={<header className="app-header" aria-busy="true" />}>
-          <AppHeader />
-          {/* It mounts next to the header and must outlive its placeholder. */}
-          <PullRefresh />
-        </Suspense>
+        {request.has("x-wg-home-start") ? (
+          <Suspense fallback={<header className="app-header" aria-busy="true" />}>
+            {header}
+          </Suspense>
+        ) : header}
         {children}
         <MiniPlayer />
       </body>

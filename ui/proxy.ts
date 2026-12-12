@@ -28,6 +28,10 @@ export function proxy(request: NextRequest) {
   const requestHeaders = new Headers(request.headers);
   // Only a new, signed-out document can wait above the loading boundary.
   // Ignore any incoming hint about the document type.
+  requestHeaders.delete("x-wg-home-start");
+  if (request.method === "GET" && request.nextUrl.pathname === "/" && request.cookies.has(SESSION_COOKIE_NAME)) {
+    requestHeaders.set("x-wg-home-start", "1");
+  }
   requestHeaders.delete("x-wg-article-document");
   if (
     request.method === "GET" &&
