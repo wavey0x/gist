@@ -206,5 +206,6 @@ test("a line link on a Markdown gist opens its source at those lines", async ({ 
   await expect(page).toHaveURL(markdown);
   await expect(page.locator("article.markdown-body h1")).toBeVisible();
   await page.reload();
-  await expect(page.locator("article.markdown-body h1")).toBeVisible();
+  // The inert saved copy can overlap the streamed live tree during reveal.
+  await expect(page.locator("main:not([aria-busy]) article.markdown-body h1")).toBeVisible();
 });

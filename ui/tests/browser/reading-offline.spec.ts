@@ -1,18 +1,8 @@
 import { test, expect } from "@playwright/test";
-import http from "node:http";
+import { offlineOrigin } from "./offline-origin";
 
 test("an existing downloaded article repairs duplicate table wrappers while offline", async ({ page, context, browserName }) => {
-  const proxy = http.createServer((request, response) => {
-    const upstream = http.request(`http://127.0.0.1:4310${request.url}`,
-      { method: request.method, headers: request.headers }, (incoming) => {
-        response.writeHead(incoming.statusCode ?? 502, incoming.headers);
-        incoming.pipe(response);
-      });
-    upstream.on("error", () => response.destroy());
-    request.pipe(upstream);
-  });
-  await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
-  const origin = `http://127.0.0.1:${(proxy.address() as { port: number }).port}`;
+  const { origin, close } = await offlineOrigin();
   try {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(`${origin}/GalleryReading01`);
@@ -46,8 +36,7 @@ test("an existing downloaded article repairs duplicate table wrappers while offl
       });
       database.close();
     });
-    proxy.closeAllConnections();
-    await new Promise<void>((resolve) => proxy.close(() => resolve()));
+    await close();
     if (browserName !== "webkit") await context.setOffline(true);
     await page.reload();
     await expect(page.locator("body.offline-shell")).toBeVisible();
@@ -66,8 +55,7 @@ test("an existing downloaded article repairs duplicate table wrappers while offl
     await page.reload();
     await expect(page.locator(".table-scroll")).toHaveCount(1);
   } finally {
-    proxy.closeAllConnections();
-    proxy.close();
+    await close();
     await context.setOffline(false);
   }
 });

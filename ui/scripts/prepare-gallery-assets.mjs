@@ -26,3 +26,6 @@ for (const [from, to] of [
 
 const { prepareReaderStyles } = await import("./reader-styles.mjs");
 await prepareReaderStyles();
+
+const { prepareWorker } = await import("./prepare-worker.mjs");
+await prepareWorker();

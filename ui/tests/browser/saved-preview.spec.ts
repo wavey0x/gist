@@ -1,3 +1,4 @@
+import { offlineOrigin } from "./offline-origin";
 import { test, expect, type Locator } from "@playwright/test";
 
 async function geometry(root: Locator) {
@@ -117,4 +118,51 @@ test("a stalled document shows an inert copy before the offline deadline", async
   }
   await expect(page.locator("body.offline-shell main:not([aria-busy]) article h1")).toHaveText("Reading");
   await expect(page.locator(".offline-status")).toHaveText("Offline");
+});
+
+test("offline opening reads only the requested article in a large library", async ({ page, context, browserName }) => {
+  const { origin, close } = await offlineOrigin();
+  try {
+    await page.goto(origin + "/GalleryAudio0001");
+    await expect.poll(() => page.evaluate(() => Boolean(navigator.serviceWorker.controller))).toBe(true);
+    await expect.poll(() => page.evaluate(async () =>
+      (await (await caches.open("waveygist-content-v1")).keys()).some(key => key.url.includes("GalleryAudio0001"))
+    )).toBe(true);
+    await page.evaluate(async () => {
+      const db = await new Promise<IDBDatabase>((resolve, reject) => {
+        const open = indexedDB.open("waveygist-offline");
+        open.onsuccess = () => resolve(open.result);
+        open.onerror = () => reject(open.error);
+      });
+      const write = db.transaction("entries", "readwrite");
+      const entries = write.objectStore("entries");
+      for (let i = 0; i < 5000; i++) {
+        const gistId = "UnrelatedArticle" + i;
+        entries.put({ kind: "gist", key: `gist:${gistId}:1`, gistId, revisionNumber: 1 });
+      }
+      await new Promise<void>((resolve, reject) => {
+        write.oncomplete = () => resolve();
+        write.onabort = () => reject(write.error);
+      });
+      db.close();
+    });
+    await page.addInitScript(() => {
+      const getAll = IDBObjectStore.prototype.getAll;
+      IDBObjectStore.prototype.getAll = function (query, count) {
+        if (this.name === "entries" &&
+            !(query instanceof IDBKeyRange ? query.lower : String(query)).includes("GalleryAudio0001:")) {
+          throw new Error("Unexpected library-wide lookup");
+        }
+        return getAll.call(this, query, count);
+      };
+    });
+    await close();
+    if (browserName !== "webkit") await context.setOffline(true);
+    await page.reload();
+    await expect(page.locator(".offline-shell article h1")).toHaveText("Audio article");
+    await expect(page.getByRole("button", { name: "View revision history" })).toBeVisible();
+  } finally {
+    await close();
+    await context.setOffline(false);
+  }
 });

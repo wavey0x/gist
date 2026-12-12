@@ -2,9 +2,7 @@
 // and browsers reinstall it only when these bytes change. Raise the revision
 // whenever the policy in proxy.ts allows a new host.
 // Policy revision: 2 (audio served from the API origin).
-// Shell revision: 5 (bundled online styles). Raise it when a cached shell
-// asset changes without a code change here, so installs refetch it.
-const SHELL_CACHE = "waveygist-shell";
+// The build embeds SHELL_ASSETS and SHELL_CACHE from the installed files.
 const CONTENT_CACHE = "waveygist-content-v1";
 const AUDIO_CACHE = "waveygist-audio-v1";
 const SHELL_URL = "/offline-shell.html";
@@ -15,30 +13,6 @@ const NAVIGATION_TIMEOUT_MS = 8000;
 // If headers were slow, let the reconnect navigation wait for them normally.
 // Store only a short cooldown, never the HTML or credentials from that request.
 let reconnecting = null;
-const SHARED_SHELL_ASSETS = [
-  "/github-markdown.css",
-  "/markdown-theme.css",
-  "/app.css",
-  "/syntax.css",
-  "/gallery-model.mjs",
-  "/code-lines.mjs",
-  "/map-block.mjs",
-  "/offline-table-migration.mjs",
-  "/gallery-viewer.css",
-  "/vendor/photoswipe/photoswipe.esm.js",
-  "/vendor/photoswipe/photoswipe.css"
-];
-const OFFLINE_SHELL_ASSETS = [
-  SHELL_URL,
-  "/offline-shell.css",
-  "/offline-shell.js",
-  "/gallery-viewer.mjs",
-  "/standalone-navigation.mjs",
-  "/pull-refresh.mjs",
-  "/icons/icon-192.png",
-  "/icons/icon-512.png"
-];
-const SHELL_ASSETS = [...OFFLINE_SHELL_ASSETS, ...SHARED_SHELL_ASSETS];
 const GIST_PATH_RE = /^\/[A-Za-z0-9]{16,64}(?:\/.*)?$/;
 const RAW_PATH_RE = /^\/([A-Za-z0-9]{16,64})(?:\/revisions\/([1-9][0-9]*))?\/raw(?:\/([^/]+))?\/?$/;
 const IMAGE_PATH_RE = /^\/api\/images\/img_[A-Za-z0-9_-]{16,64}$/;
@@ -108,24 +82,17 @@ function notificationFromEvent(event) {
 }
 
 function isShellAsset(url) {
-  return (
-    url.origin === self.location.origin &&
-    SHELL_ASSETS.some(
-      (asset) => new URL(asset, self.location.origin).href === url.href
-    )
-  );
+  return url.origin === self.location.origin && !url.search && Object.hasOwn(SHELL_ASSETS, url.pathname);
 }
 
-function shellRequests(assets, cacheMode) {
-  return assets.map(
-    (asset) =>
-      new Request(new URL(asset, self.location.origin), { cache: cacheMode })
-  );
-}
-
-async function refreshShellAssets(assets, cacheMode) {
+async function installShell() {
   const cache = await caches.open(SHELL_CACHE);
-  await cache.addAll(shellRequests(assets, cacheMode));
+  const requests = Object.entries(SHELL_ASSETS).map(([path, integrity]) =>
+    new Request(new URL(path, self.location.origin), { cache: "reload", integrity })
+  );
+  // A failed install must leave the previous worker and all its files usable.
+  await cache.addAll(requests);
+  await self.skipWaiting();
 }
 
 function isOfflineNavigation(url) {
@@ -138,14 +105,43 @@ function isOfflineNavigation(url) {
   );
 }
 
-async function hasSavedCopy(url) {
-  const saved = await (await caches.open(CONTENT_CACHE)).keys();
-  if (!GIST_PATH_RE.test(url.pathname)) {
-    return saved.length > 0;
+function readRequest(request) {
+  return new Promise((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+// The existing primary key already groups all revisions of one article.
+// Do not create an empty database before the app has created its stores.
+async function savedKeys(gistId) {
+  const open = indexedDB.open("waveygist-offline");
+  open.onupgradeneeded = () => open.transaction.abort();
+  const database = await readRequest(open);
+  try {
+    const store = database.transaction("entries").objectStore("entries");
+    const prefix = gistId ? `gist:${gistId}:` : "gist:";
+    const range = IDBKeyRange.bound(prefix, prefix + "\uffff");
+    return await readRequest(store.getAllKeys(range, gistId ? undefined : 1));
+  } finally {
+    database.close();
   }
-  const gistId = url.pathname.split("/")[1];
-  const prefix = `/api/gists/${gistId}/revisions/`;
-  return saved.some((request) => new URL(request.url).pathname.startsWith(prefix));
+}
+
+async function savedRender(gistId, revision) {
+  const cache = await caches.open(CONTENT_CACHE);
+  const revisions = revision ? [revision] : (await savedKeys(gistId))
+    .map(key => Number(key.split(":")[2])).sort((a, b) => b - a);
+  for (const number of revisions) {
+    const response = await cache.match(`/api/gists/${gistId}/revisions/${number}/render`);
+    if (response) return response;
+  }
+  return null;
+}
+
+async function hasSavedCopy(url) {
+  if (!GIST_PATH_RE.test(url.pathname)) return (await savedKeys()).length > 0;
+  return Boolean(await savedRender(url.pathname.split("/")[1]));
 }
 
 // Keep the early loading shell on a saved article reload. The server can't
@@ -167,15 +163,7 @@ async function savedRawResponse(url) {
     "Cache-Control": "no-store"
   };
   try {
-    const cache = await caches.open(CONTENT_CACHE);
-    const prefix = `/api/gists/${gistId}/revisions/`;
-    const candidates = (await cache.keys()).filter((request) => {
-      const path = new URL(request.url).pathname;
-      return path.startsWith(prefix) && /^\d+\/render$/.test(path.slice(prefix.length)) &&
-        (!revision || path === `${prefix}${revision}/render`);
-    }).sort((a, b) => Number(new URL(b.url).pathname.split("/")[5]) -
-      Number(new URL(a.url).pathname.split("/")[5]));
-    const response = candidates[0] && await cache.match(candidates[0]);
+    const response = await savedRender(gistId, revision);
     if (response) {
       const payload = await response.json();
       const filename = encodedFilename ? decodeURIComponent(encodedFilename) : payload.primary_file;
@@ -230,7 +218,7 @@ async function navigationResponse(networkResponse, url, saved) {
     timer = setTimeout(() => resolve(null), NAVIGATION_TIMEOUT_MS);
   });
   try {
-    if (self.navigator?.onLine === false && (await hasSavedCopy(url))) {
+    if (self.navigator?.onLine === false && (await saved || await hasSavedCopy(url))) {
       const offline = await fallbackResponse();
       if (offline) {
         return offline;
@@ -424,18 +412,14 @@ async function currentShellAsset(request) {
   // The reader must boot even if the network is hanging, not just offline.
   const local = await cache.match(request);
   if (local) return local;
-  const response = await fetch(new Request(request, { cache: "no-cache" }));
+  const integrity = SHELL_ASSETS[new URL(request.url).pathname];
+  const response = await fetch(new Request(request, { cache: "no-cache", integrity }));
   if (response.ok) await cache.put(request, response.clone());
   return response;
 }
 
 self.addEventListener("install", (event) => {
-  event.waitUntil(
-    (async () => {
-      await refreshShellAssets(SHELL_ASSETS, "reload");
-      await self.skipWaiting();
-    })()
-  );
+  event.waitUntil(installShell());
 });
 
 self.addEventListener("activate", (event) => {
@@ -469,11 +453,8 @@ self.addEventListener("fetch", (event) => {
       ? hasSavedCopy(url).catch(() => false) : false;
     const networkResponse = fetchNavigation(request, saved);
     event.respondWith(navigationResponse(networkResponse, url, saved));
-    event.waitUntil(
-      networkResponse
-        .then(() => refreshShellAssets(OFFLINE_SHELL_ASSETS, "no-cache"))
-        .catch(() => undefined)
-    );
+    // Offline mode may select the shell before the fetch rejects.
+    void networkResponse.catch(() => {});
     return;
   }
 

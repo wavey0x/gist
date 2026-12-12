@@ -255,10 +255,10 @@ async function writeSettings(settings: OfflineSettingsRecord) {
   await transactionDone(transaction);
 }
 
-async function readEntries() {
+async function readEntries(range?: IDBKeyRange) {
   const database = await openDatabase();
   const transaction = database.transaction("entries", "readonly");
-  const values = await requestValue(transaction.objectStore("entries").getAll());
+  const values = await requestValue(transaction.objectStore("entries").getAll(range));
   await transactionDone(transaction);
   return values as OfflineEntry[];
 }
@@ -1443,10 +1443,15 @@ export async function narrationIsCached(
   return (await cache.keys(entry.cacheKey)).length > 0;
 }
 
+function savedRevisions(gistId: string) {
+  const prefix = `gist:${gistId}:`;
+  return readEntries(IDBKeyRange.bound(prefix, prefix + "\uffff"));
+}
+
 // Only the unpinned article's confirmed 404 invalidates every saved revision.
 export async function discardDeletedGist(gistId: string) {
   if (!offlineSupported() || !validateGistId(gistId)) return;
-  for (const entry of await readEntries()) {
+  for (const entry of await savedRevisions(gistId)) {
     if (entry.kind === "gist" && entry.gistId === gistId) await deleteEntry(entry);
   }
   notifyLibraryChanged();
@@ -1459,20 +1464,18 @@ export async function readSavedGist(
   if (!offlineSupported()) {
     return null;
   }
-  const entries = (await readEntries()).filter(
-    (entry) =>
-      entry.kind === "gist" &&
-      entry.gistId === gistId &&
-      (revisionNumber === null || entry.revisionNumber === revisionNumber)
-  );
-  const entry = entries.sort((left, right) => right.revisionNumber - left.revisionNumber)[0];
-  if (!entry) {
-    return null;
+  const entries = revisionNumber === null
+    ? (await savedRevisions(gistId)).sort((a, b) => b.revisionNumber - a.revisionNumber)
+    : [await readEntry(gistEntryKey(gistId, revisionNumber))];
+  const cache = await caches.open(OFFLINE_CONTENT_CACHE);
+  for (const entry of entries) {
+    if (!entry || entry.kind !== "gist" || entry.gistId !== gistId) continue;
+    const response = await cache.match(entry.cacheKey);
+    if (!response) continue;
+    const gist = normalizePublicGistPayload(gistId, await response.json());
+    if (gist.revision_number === entry.revisionNumber) return gist;
   }
-  const response = await (await caches.open(OFFLINE_CONTENT_CACHE)).match(entry.cacheKey);
-  return response
-    ? normalizePublicGistPayload(gistId, await response.json())
-    : null;
+  return null;
 }
 
 export async function cachedNarrationBlob(

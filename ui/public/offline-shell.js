@@ -162,10 +162,10 @@
     });
   }
 
-  async function allEntries() {
+  async function entriesFor(query) {
     const database = await openDatabase();
     const transaction = database.transaction("entries", "readonly");
-    const entries = await requestValue(transaction.objectStore("entries").getAll());
+    const entries = await requestValue(transaction.objectStore("entries").getAll(query));
     await transactionDone(transaction);
     return entries;
   }
@@ -368,9 +368,12 @@
     }
   }
 
-  async function backedGistEntries() {
+  async function backedGistEntries(gistId, revision = null) {
     const cache = await caches.open(CONTENT_CACHE);
-    const entries = (await allEntries()).filter((entry) => entry.kind === "gist");
+    const prefix = gistId ? `gist:${gistId}:` : "gist:";
+    const entries = await entriesFor(revision === null
+      ? IDBKeyRange.bound(prefix, prefix + "\uffff")
+      : prefix + revision);
     const results = [];
     for (const entry of entries) {
       if ((await cache.keys(entry.cacheKey)).length) {
@@ -747,12 +750,7 @@
   }
 
   async function cachedGistEntry(gistId, revisionNumber) {
-    const entries = (await backedGistEntries()).filter(
-      (entry) => entry.gistId === gistId
-    );
-    if (revisionNumber !== null) {
-      return entries.find((entry) => entry.revisionNumber === revisionNumber) || null;
-    }
+    const entries = await backedGistEntries(gistId, revisionNumber);
     return entries.sort((left, right) => right.revisionNumber - left.revisionNumber)[0] || null;
   }
 
@@ -836,9 +834,7 @@
   }
 
   async function cachedAudioEntry(payload) {
-    const entry = (await allEntries()).find(
-      (candidate) => candidate.key === `audio:${payload.id}:${payload.revision_number}`
-    );
+    const [entry] = await entriesFor(`audio:${payload.id}:${payload.revision_number}`);
     if (!entry) {
       return null;
     }
@@ -854,8 +850,7 @@
     const menu = element("div", { className: "history-menu" });
     const menuId = `revision-history-${payload.id}-${payload.revision_number}`;
     const cachedRevisions = new Set(
-      (await backedGistEntries())
-        .filter((entry) => entry.gistId === payload.id)
+      (await backedGistEntries(payload.id))
         .map((entry) => entry.revisionNumber)
     );
     let relativeDateInterval = null;

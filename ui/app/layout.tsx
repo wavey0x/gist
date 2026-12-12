@@ -148,10 +148,11 @@ export default async function RootLayout({
       <body>
         <Suspense fallback={<header className="app-header" aria-busy="true" />}>
           <AppHeader />
+          {/* It mounts next to the header and must outlive its placeholder. */}
+          <PullRefresh />
         </Suspense>
         {children}
         <MiniPlayer />
-        <PullRefresh />
       </body>
     </html>
   );

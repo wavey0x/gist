@@ -26,3 +26,4 @@ publish-gist/
 !/README.md
 ui/public/reader-*.css
 ui/lib/reader-styles.generated.json
+ui/public/sw.js

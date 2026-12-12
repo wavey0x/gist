@@ -1,13 +1,12 @@
+import { buildWorker } from "../scripts/prepare-worker.mjs";
 import { stylesheets } from "../scripts/reader-styles.mjs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import vm from "node:vm";
 
-const workerSource = await readFile(
-  new URL("../public/sw.js", import.meta.url),
-  "utf8"
-);
+const workerSource = await buildWorker();
+const shellName = /const SHELL_CACHE = "([^"]+)"/.exec(workerSource)[1];
 const shellHtml = await readFile(
   new URL("../public/offline-shell.html", import.meta.url),
   "utf8"
@@ -28,6 +27,20 @@ const rootLayout = await readFile(
 function workerHarness(fetchImpl) {
   const listeners = new Map();
   const stores = new Map();
+  const revisions = new Set();
+  const succeed = result => {
+    const request = { result };
+    queueMicrotask(() => request.onsuccess());
+    return request;
+  };
+  const entries = {
+    getAllKeys(range, count) {
+      assert.ok(range.lower.startsWith("gist:"));
+      return succeed([...revisions].filter(key =>
+        key >= range.lower && key <= range.upper
+      ).slice(0, count ?? revisions.size));
+    }
+  };
   const addedAssets = [];
   const addedCacheModes = [];
   let skipWaitingCalls = 0;
@@ -53,6 +66,7 @@ function workerHarness(fetchImpl) {
                 : asset;
             const url = new URL(request.url);
             const path = `${url.pathname}${url.search}`;
+            assert.match(request.integrity, /^sha256-/);
             addedAssets.push(path);
             addedCacheModes.push(request.cache);
             store.set(request.url, new Response(`cached:${path}`));
@@ -78,6 +92,8 @@ function workerHarness(fetchImpl) {
         },
         async put(value, response) {
           const key = typeof value === "string" ? value : value.url;
+          const saved = /gists\/(\w+)\/revisions\/(\d+)\/render$/.exec(key);
+          if (saved) revisions.add(`gist:${saved[1]}:${saved[2]}`);
           store.set(
             new URL(key, "https://gist.wavey.info").href,
             response.clone()
@@ -105,6 +121,15 @@ function workerHarness(fetchImpl) {
   };
 
   const context = vm.createContext({
+    indexedDB: {
+      open() {
+        return succeed({
+          transaction: () => ({ objectStore: () => entries }),
+          close() {}
+        });
+      }
+    },
+    IDBKeyRange: { bound: (lower, upper) => ({ lower, upper }) },
     AbortController,
     ArrayBuffer,
     Headers,
@@ -244,7 +269,7 @@ test("install precaches the complete canonical shell", async () => {
 
 test("activation keeps only the canonical shell cache", async () => {
   const harness = workerHarness();
-  await harness.caches.open("waveygist-shell");
+  await harness.caches.open(shellName);
   await harness.caches.open("waveygist-shell-stale");
   await harness.caches.open("waveygist-content-v1");
   await harness.caches.open("waveygist-audio-v1");
@@ -260,7 +285,7 @@ test("activation keeps only the canonical shell cache", async () => {
   assert.deepEqual((await harness.caches.keys()).sort(), [
     "waveygist-audio-v1",
     "waveygist-content-v1",
-    "waveygist-shell"
+    shellName
   ]);
 });
 
@@ -384,7 +409,7 @@ test("only saved latest documents get the streaming hint", async () => {
   assert.equal(await hint(`${id}/diff/1..2`), "none");
 });
 
-test("online navigation refreshes unversioned offline-only assets", async () => {
+test("controlled navigations do not download the shell again", async () => {
   const harness = workerHarness(async () => new Response("online"));
   let responsePromise;
   let refreshCompletion;
@@ -404,26 +429,30 @@ test("online navigation refreshes unversioned offline-only assets", async () => 
 
   assert.equal(await (await responsePromise).text(), "online");
   await refreshCompletion;
-  assert.deepEqual(harness.addedAssets, [
-    "/offline-shell.html",
-    "/offline-shell.css",
-    "/offline-shell.js",
-    "/gallery-viewer.mjs",
-    "/standalone-navigation.mjs",
-    "/pull-refresh.mjs",
-    "/icons/icon-192.png",
-    "/icons/icon-512.png"
-  ]);
-  assert.deepEqual(
-    harness.addedCacheModes,
-    harness.addedAssets.map(() => "no-cache")
-  );
+  assert.deepEqual(harness.addedAssets, []);
+});
+
+test("an incomplete shell never activates over the last working install", async () => {
+  const harness = workerHarness();
+  const previous = await harness.caches.open("waveygist-shell-old");
+  await previous.put("/offline-shell.html", new Response("working"));
+  const open = harness.caches.open;
+  harness.caches.open = async name => {
+    const cache = await open(name);
+    if (name === shellName) cache.addAll = async () => { throw new Error("incomplete"); };
+    return cache;
+  };
+  let installed;
+  harness.listeners.get("install")({ waitUntil(promise) { installed = promise; } });
+  await assert.rejects(installed, /incomplete/);
+  assert.equal(harness.skipWaitingCalls, 0);
+  assert.equal(await (await previous.match("/offline-shell.html")).text(), "working");
 });
 
 test("the saved reader can boot while requests are hanging", async () => {
   const assetUrl = "https://gist.wavey.info/app.css";
   const harness = workerHarness(async () => new Response("fresh"));
-  const shellCache = await harness.caches.open("waveygist-shell");
+  const shellCache = await harness.caches.open(shellName);
   await shellCache.put(assetUrl, new Response("cached"));
 
   let responsePromise;

@@ -42,6 +42,7 @@ test("a signed-in launch shows only recent history until account verification", 
   await expect(page.locator(".home-recent .library-link")).toBeVisible();
   await expect(page.locator(".app-identity, .library-tabs")).toHaveCount(0);
   await expect(page.locator(".app-identity")).toHaveText("Audio Test");
+  await expect(page.getByRole("button", { name: "Refresh this page" })).toHaveCount(1);
   await expect(page.getByRole("tab", { name: "My gists" })).toHaveAttribute("aria-selected", "true");
   await expect(page.locator("[data-recent-preview]")).toHaveCount(0);
   await expect(page.locator(".library-link")).toHaveCount(0);
