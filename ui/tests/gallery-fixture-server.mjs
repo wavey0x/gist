@@ -178,6 +178,8 @@ const filesFor = (id) =>
       }
     : id === "GalleryReading01"
     ? { "README.md": readFileSync(new URL("./fixtures/reading.html", import.meta.url), "utf8") }
+    : id.startsWith("GalleryIntent")
+    ? { "README.md": "<h1>Article</h1>" }
     : id.startsWith("GalleryAudio")
     ? { "README.md": `<h1>Audio article</h1>${"<p>Keep reading this article while its narration plays.</p>".repeat(100)}` }
     : id === "GalleryCodeWrap01"
@@ -275,6 +277,7 @@ const images = await Promise.all(
 let failedImage = 0;
 const imageCounts = {};
 let articleLoads = 0;
+const intentArticles = new Map();
 http
   .createServer(async (req, res) => {
     const url = new URL(req.url, origin);
@@ -283,6 +286,11 @@ http
       res.end(JSON.stringify(value));
     };
     if (url.pathname === "/article-loads") return respond(200, articleLoads);
+    const intent = /^\/intent\/(GalleryIntent\d+)$/.exec(url.pathname);
+    if (intent) {
+      if (req.method === "POST") intentArticles.set(intent[1], Number(url.searchParams.get("revision")));
+      return respond(200, {});
+    }
     if (url.pathname === "/image-counts") return respond(200, imageCounts);
     if (url.pathname === "/health") return respond(200, { ok: true });
     const playlist = /^wg_session=playlist-(disabled|0|1|4|6)$/.exec(req.headers.cookie ?? "")?.[1];
@@ -433,6 +441,13 @@ http
     );
     if (gist) {
       if (gist[1] === "GalleryAudio0001" && !gist[2]) articleLoads++;
+      if (intentArticles.has(gist[1]) && !gist[2]) {
+        const revision = intentArticles.get(gist[1]);
+        if (!revision) return respond(404, {});
+        const article = fixture(gist[1], revision);
+        article.files["README.md"].rendered_html = `<h1>Revision ${revision}</h1>`;
+        return respond(200, article);
+      }
       const delay = /^GalleryDelay0(100|200|400)$/.exec(gist[1]);
       if (delay) await new Promise(resolve => setTimeout(resolve, Number(delay[1])));
       // Let the saved preview paint before the live response in layout tests.

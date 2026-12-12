@@ -4,7 +4,7 @@ const id = "GalleryAudio0001";
 
 test.use({ serviceWorkers: "block", hasTouch: true });
 
-async function seedRecent(page: Page) {
+async function seedRecent(page: Page, firstId = id) {
   await page.goto("/");
   await page.evaluate((gistId) => {
     localStorage.setItem("waveygist:recently-viewed:v1", JSON.stringify([
@@ -17,7 +17,7 @@ async function seedRecent(page: Page) {
         revision_number: 1, viewed_at: new Date(Date.now() - 60_000).toISOString()
       }
     ]));
-  }, id);
+  }, firstId);
   await page.reload();
 }
 
@@ -133,8 +133,22 @@ test("an open row closes when another part of the page is touched", async ({ pag
   await expect.poll(() => offsetOf(page)).toBe(0);
 });
 
+async function warmLink(page: Page, gistId: string, intent: "hover" | "focus") {
+  const link = page.locator(`.library-link[href="/${gistId}"]`);
+  await expect(link).toBeVisible();
+  const warm = page.waitForResponse(response =>
+    response.request().resourceType() === "script" &&
+    new URL(response.url()).pathname.startsWith("/_next/static/")
+  );
+  await link[intent]();
+  await (await warm).finished();
+  // Give any follow-up route prefetch time to capture the old article.
+  await page.waitForTimeout(450);
+  return link;
+}
+
 for (const intent of ["hover", "focus"] as const) {
-  test(`${intent} warms the article once without recording a view`, async ({ page }) => {
+  test(`${intent} warms the reader without recording a view`, async ({ page }) => {
     const recent = () => page.evaluate(() => localStorage.getItem("waveygist:recently-viewed:v1"));
     const loads = async () => (await fetch("http://127.0.0.1:4311/article-loads")).json();
     const initial = await loads();
@@ -144,11 +158,9 @@ for (const intent of ["hover", "focus"] as const) {
     });
     await seedRecent(page);
     const before = await recent();
-    const link = page.locator(".library-link").first();
-    await expect(link).toBeVisible();
     expect(await loads()).toBe(initial);
-    await link[intent]();
-    await expect.poll(loads).toBe(initial + 1);
+    const link = await warmLink(page, id, intent);
+    expect(await loads()).toBe(initial);
     expect(await recent()).toEqual(before);
     expect(narration).toBe(0);
     await expect(page.locator("audio[autoplay]")).toHaveCount(0);
@@ -158,6 +170,26 @@ for (const intent of ["hover", "focus"] as const) {
     await page.goBack();
     await expect(link).toBeVisible();
   });
+
+  test(`${intent} respects an intervening ${intent === "hover" ? "edit" : "deletion"}`, async ({ page, request }, info) => {
+    const gistId = `GalleryIntent${String(info.parallelIndex).padStart(4, "0")}`;
+    const setRevision = async (revision: number) => {
+      const response = await request.post(`http://127.0.0.1:4311/intent/${gistId}?revision=${revision}`);
+      expect(response.ok()).toBe(true);
+    };
+    await setRevision(1);
+    await seedRecent(page, gistId);
+    const link = await warmLink(page, gistId, intent);
+    if (intent === "hover") {
+      await setRevision(2);
+      await link.click();
+      await expect(page.locator("main:not([aria-busy]) article h1")).toHaveText("Revision 2");
+    } else {
+      await setRevision(0);
+      await link.press("Enter");
+      await expect(page.locator("main.not-found")).toBeVisible();
+    }
+  });
 }
 
 test("ignores short hovers, touch, offline and data saving", async ({ page }) => {
@@ -165,7 +197,7 @@ test("ignores short hovers, touch, offline and data saving", async ({ page }) =>
   const link = page.locator(".library-link").first();
   const requests: string[] = [];
   page.on("request", req => {
-    if (new URL(req.url()).pathname === `/${id}`) requests.push(req.url());
+    if (req.resourceType() === "script" || new URL(req.url()).pathname === `/${id}`) requests.push(req.url());
   });
   await link.dispatchEvent("pointerover", { pointerType: "mouse" });
   await link.dispatchEvent("pointerout", { pointerType: "mouse" });
