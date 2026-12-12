@@ -1,5 +1,9 @@
 import { expect, test, type Page } from "@playwright/test";
 
+// Keep tile requests under Playwright's control even if the offline reader
+// would claim the page before the deferred map starts loading.
+test.use({ serviceWorkers: "block" });
+
 // The tile server is stubbed with a blank style so the test needs no network.
 async function stubTiles(page: Page) {
   await page.route("https://tiles.openfreemap.org/**", (route) =>
