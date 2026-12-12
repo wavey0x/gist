@@ -267,6 +267,7 @@ const images = await Promise.all(
 );
 let failedImage = 0;
 const imageCounts = {};
+let articleLoads = 0;
 http
   .createServer(async (req, res) => {
     const url = new URL(req.url, origin);
@@ -274,6 +275,7 @@ http
       res.writeHead(status, { "content-type": "application/json" });
       res.end(JSON.stringify(value));
     };
+    if (url.pathname === "/article-loads") return respond(200, articleLoads);
     if (url.pathname === "/image-counts") return respond(200, imageCounts);
     if (url.pathname === "/health") return respond(200, { ok: true });
     const playlist = /^wg_session=playlist-(disabled|0|1|4|6)$/.exec(req.headers.cookie ?? "")?.[1];
@@ -422,6 +424,7 @@ http
       /^\/api\/v1\/gists\/(Gallery[A-Za-z0-9]+)(?:\/revisions\/(\d+))?\/render$/
     );
     if (gist) {
+      if (gist[1] === "GalleryAudio0001" && !gist[2]) articleLoads++;
       // Let the saved preview paint before the live response in layout tests.
       if (gist[1] === "GalleryLayout001") await new Promise((resolve) => setTimeout(resolve, 2500));
       return respond(200, fixture(gist[1], Number(gist[2] || 1)));

@@ -2,7 +2,7 @@
 
 import type { KeyboardEvent, PointerEvent } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import Link from "next/link";
+import { GistLink } from "./GistLink";
 import { GripVertical, Pause, Play, X } from "lucide-react";
 import {
   POSITION_KEY_PREFIX,
@@ -431,7 +431,7 @@ export function UpNext({ initialCount }: { initialCount: number }) {
                         )}
                       </span>
                     </button>
-                    <Link className="up-next-text" href={`/${item.gist_id}`} prefetch={false}>
+                    <GistLink className="up-next-text" href={`/${item.gist_id}`}>
                       <span className="up-next-title">{item.title}</span>
                       <span className="up-next-detail">
                         {detail}
@@ -440,7 +440,7 @@ export function UpNext({ initialCount }: { initialCount: number }) {
                           <span className="up-next-tag up-next-tag-muted">Update generating</span>
                         ) : null}
                       </span>
-                    </Link>
+                    </GistLink>
                     <button
                       type="button"
                       className="up-next-remove"

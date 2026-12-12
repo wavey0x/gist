@@ -2,7 +2,7 @@
 
 import type { KeyboardEvent, ReactNode } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import Link from "next/link";
+import { GistLink } from "./GistLink";
 import { useRouter } from "next/navigation";
 import { Search, Trash2, X } from "lucide-react";
 import {
@@ -114,7 +114,7 @@ function LibraryRow({ row, time, timestamp }: { row: RowData; time: string; time
         onAction={row.onAction}
       >
         <div className="library-row">
-          <Link className="library-link" href={row.href} prefetch={false}>
+          <GistLink className="library-link" href={row.href}>
             <span className="library-title">
               {row.updated ? (
                 <span
@@ -144,7 +144,7 @@ function LibraryRow({ row, time, timestamp }: { row: RowData; time: string; time
                 ) : null}
               </span>
             </span>
-          </Link>
+          </GistLink>
           <button
             type="button"
             className="library-row-action"

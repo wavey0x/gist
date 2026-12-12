@@ -132,3 +132,54 @@ test("an open row closes when another part of the page is touched", async ({ pag
   await page.touchscreen.tap(195, 20);
   await expect.poll(() => offsetOf(page)).toBe(0);
 });
+
+for (const intent of ["hover", "focus"] as const) {
+  test(`${intent} warms the article once without recording a view`, async ({ page }) => {
+    const recent = () => page.evaluate(() => localStorage.getItem("waveygist:recently-viewed:v1"));
+    const loads = async () => (await fetch("http://127.0.0.1:4311/article-loads")).json();
+    const initial = await loads();
+    let narration = 0;
+    page.on("request", request => {
+      if (request.url().includes("/narration")) narration++;
+    });
+    await seedRecent(page);
+    const before = await recent();
+    const link = page.locator(".library-link").first();
+    await expect(link).toBeVisible();
+    expect(await loads()).toBe(initial);
+    await link[intent]();
+    await expect.poll(loads).toBe(initial + 1);
+    expect(await recent()).toEqual(before);
+    expect(narration).toBe(0);
+    await expect(page.locator("audio[autoplay]")).toHaveCount(0);
+    await link.click();
+    await expect(page.locator("main:not([aria-busy]) article h1")).toHaveText("Audio article");
+    expect(await loads()).toBe(initial + 1);
+    await page.goBack();
+    await expect(link).toBeVisible();
+  });
+}
+
+test("ignores short hovers, touch, offline and data saving", async ({ page }) => {
+  await seedRecent(page);
+  const link = page.locator(".library-link").first();
+  const requests: string[] = [];
+  page.on("request", req => {
+    if (new URL(req.url()).pathname === `/${id}`) requests.push(req.url());
+  });
+  await link.dispatchEvent("pointerover", { pointerType: "mouse" });
+  await link.dispatchEvent("pointerout", { pointerType: "mouse" });
+  await link.dispatchEvent("pointerover", { pointerType: "touch" });
+  await page.waitForTimeout(180);
+  await page.evaluate(() => Object.defineProperty(navigator, "onLine", { value: false, configurable: true }));
+  await link.hover();
+  await page.waitForTimeout(180);
+  await page.mouse.move(0, 0);
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "onLine", { value: true });
+    Object.defineProperty(navigator, "connection", { value: { saveData: true } });
+  });
+  await link.focus();
+  await page.waitForTimeout(180);
+  expect(requests).toEqual([]);
+});
