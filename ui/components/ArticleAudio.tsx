@@ -1,6 +1,7 @@
 "use client";
 
 import { refreshListenQueue } from "../lib/listen-queue";
+import type { NarrationAccess } from "../lib/view-gist";
 import {
   Check,
   Pause,
@@ -46,7 +47,7 @@ type NarrationPayload = {
 };
 
 type ArticleAudioProps = {
-  active: boolean;
+  narration: NarrationAccess | null;
   articleTitle: string | null;
   authorName: string;
   children: ReactNode;
@@ -90,7 +91,7 @@ function wait(milliseconds: number, signal: AbortSignal) {
 }
 
 export function ArticleAudio({
-  active,
+  narration,
   articleTitle,
   authorName,
   children,
@@ -112,7 +113,9 @@ export function ArticleAudio({
   const dockTopProbeRef = useRef<HTMLSpanElement | null>(null);
   const playerId = useId();
   const speedOptionsId = useId();
-  const endpoint = `/api/gists/${encodeURIComponent(gistId)}/revisions/${revisionNumber}/narration`;
+  const active = narration !== null;
+  const guest = narration?.guest === true;
+  const endpoint = narration?.endpoint ?? "";
   const isCurrentTrack = isTrack(engine.track, gistId, revisionNumber);
   const playerOpen = isCurrentTrack && engine.opened;
   const { currentTime, duration, playbackRate, playing } = isCurrentTrack
@@ -168,10 +171,10 @@ export function ArticleAudio({
   }, [active]);
 
   useEffect(() => {
-    if (active) {
+    if (active && !guest) {
       void refreshListenQueue();
     }
-  }, [active]);
+  }, [active, guest]);
 
   useEffect(() => {
     if (active && track) {
@@ -258,7 +261,7 @@ export function ArticleAudio({
     setViewState("ready");
     setMessage("");
     setRetryable(false);
-    void reconcileOfflineLibrary();
+    if (!guest) void reconcileOfflineLibrary();
   }
 
   function showFailure(response: Response | null, payload?: NarrationPayload | null) {
@@ -271,7 +274,9 @@ export function ArticleAudio({
     } else if (response?.status === 422) {
       setMessage("This article cannot be narrated.");
     } else if (response?.status === 429) {
-      setMessage("The audio generation limit has been reached.");
+      setMessage(guest
+        ? "Guests can request 3 new recordings per network every 24 hours. Try again later."
+        : "The audio generation limit has been reached.");
     } else {
       setMessage(
         payload?.retryable
@@ -321,7 +326,7 @@ export function ArticleAudio({
             setViewState("ready");
             return;
           }
-          if (method === "POST" && response.ok) {
+          if (method === "POST" && response.ok && !guest) {
             // Requesting audio queues the gist on the server.
             void refreshListenQueue();
           }
@@ -422,7 +427,7 @@ export function ArticleAudio({
     };
     // Each subscription belongs to this immutable article and account capability.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, endpoint]);
+  }, [active, endpoint, guest]);
 
   function togglePlayer() {
     if (viewState !== "ready" || !track) {

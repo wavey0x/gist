@@ -2,10 +2,24 @@ import { cache } from "react";
 import { notFound } from "next/navigation";
 import { parseFragment, serializeOuter, type DefaultTreeAdapterMap } from "parse5";
 import { resolveApiBaseUrl } from "./api-base";
+import type { SessionIdentity } from "./auth";
 import { fetchPublicGistPayload, PublicGistNotFoundError, type PublicGistPayload } from "./gists";
 
 type Element = DefaultTreeAdapterMap["element"];
 type Node = DefaultTreeAdapterMap["childNode"];
+
+export type NarrationAccess = { guest: boolean; endpoint: string };
+
+export function narrationFor(gist: PublicGistPayload, session: SessionIdentity | null): NarrationAccess | null {
+  if (session && !session.can_generate_audio) return null;
+  // Guests contact the API directly so quotas use the visitor's IP.
+  // Account requests stay on the frontend origin with the session cookie.
+  const base = session ? "/api" : resolveApiBaseUrl().replace(/\/$/, "") + "/api/v1";
+  return {
+    guest: !session,
+    endpoint: `${base}/gists/${gist.id}/revisions/${gist.revision_number}/narration`
+  };
+}
 
 function setAttribute(node: Element, name: string, value: string) {
   const attr = node.attrs.find(a => a.name === name);

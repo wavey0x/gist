@@ -305,6 +305,7 @@ export function addToQueue(gistId: string, hint: QueueHint) {
 
 // Playing something makes it the head of the queue.
 export function moveToFront(gistId: string, hint: QueueHint) {
+  if (accountChanged()) return;
   const { items } = getListenQueue();
   if (items[0]?.gist_id === gistId) {
     return;

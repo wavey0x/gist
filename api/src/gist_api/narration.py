@@ -24,6 +24,7 @@ from .service import display_title, parse_revision_number
 
 MIME_TYPE = "audio/mpeg"
 MAX_RETRIES = 1
+GUEST_GENERATIONS_PER_24H = 3
 RECONCILE_BATCH_SIZE = 3
 CLEANUP_BATCH_SIZE = 10
 RETRYABLE_ERROR_CODES = frozenset(
@@ -261,6 +262,8 @@ def _matching_narration(conn, source):
 
 
 def _insert_watcher(conn, narration_id, api_key_id, created_at):
+    if api_key_id is None:
+        return
     conn.execute(
         """
         insert into narration_watchers(narration_id, api_key_id, created_at)
@@ -295,35 +298,54 @@ def _rolling_cutoff(now_datetime):
     )
 
 
-def start_narration(app, auth, external_id, revision_number, *, now_datetime=None):
+def _reserve_guest_generation(conn, source_ip, cutoff, created_at):
+    # Called under the same write lock as deduplication and job creation.
+    conn.execute("delete from guest_narration_events where created_at <= ?", (cutoff,))
+    used = conn.execute(
+        "select count(*) from guest_narration_events where source_ip = ?",
+        (source_ip,),
+    ).fetchone()[0]
+    if used >= GUEST_GENERATIONS_PER_24H:
+        raise GistError("daily_limit", "Guest audio generation limit reached", 429)
+    conn.execute(
+        "insert into guest_narration_events(source_ip, created_at) values (?, ?)",
+        (source_ip, created_at),
+    )
+
+
+def start_narration(
+    app, auth, external_id, revision_number, *, guest_ip=None, now_datetime=None
+):
     now_datetime = now_datetime or datetime.now(timezone.utc)
     created_at = now_datetime.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    key_id = auth.key_id if auth else None
     with gist_connection(app) as conn:
         conn.execute("begin immediate")
         try:
-            key = conn.execute(
-                """
-                select audio_generation_daily_limit, revoked_at
-                from api_keys where id = ?
-                """,
-                (auth.key_id,),
-            ).fetchone()
-            if key is None or key["revoked_at"] is not None:
-                raise GistError("unauthorized", "Unauthorized", 401)
-            limit = key["audio_generation_daily_limit"]
-            if limit == 0:
-                raise GistError("forbidden", "Audio access is disabled", 403)
+            if key_id is not None:
+                key = conn.execute(
+                    """
+                    select audio_generation_daily_limit, revoked_at
+                    from api_keys where id = ?
+                    """,
+                    (key_id,),
+                ).fetchone()
+                if key is None or key["revoked_at"] is not None:
+                    raise GistError("unauthorized", "Unauthorized", 401)
+                limit = key["audio_generation_daily_limit"]
+                if limit == 0:
+                    raise GistError("forbidden", "Audio access is disabled", 403)
 
             source = load_narration_source(conn, app, external_id, revision_number)
-            # Asking for audio means wanting to hear it: queue the gist.
-            append_to_listen_queue(conn, auth.key_id, source.gist_id, created_at)
+            if key_id is not None:
+                append_to_listen_queue(conn, key_id, source.gist_id, created_at)
             row = _matching_narration(conn, source)
             if row is not None and row["text_sha256"] != source.text_sha256:
                 conn.execute("delete from narrations where id = ?", (row["id"],))
                 row = None
             if row is not None:
                 if row["status"] == "pending":
-                    _insert_watcher(conn, row["id"], auth.key_id, created_at)
+                    _insert_watcher(conn, row["id"], key_id, created_at)
                 elif (
                     row["status"] == "failed"
                     and row["error_code"] in RETRYABLE_ERROR_CODES
@@ -350,20 +372,24 @@ def start_narration(app, auth, external_id, revision_number, *, now_datetime=Non
                             MAX_RETRIES,
                         ),
                     )
-                    _insert_watcher(conn, row["id"], auth.key_id, created_at)
+                    _insert_watcher(conn, row["id"], key_id, created_at)
                     row = conn.execute(
                         "select * from narrations where id = ?", (row["id"],)
                     ).fetchone()
                 conn.commit()
                 return _status_body(source, row)
 
-            if limit is not None:
+            if key_id is None:
+                _reserve_guest_generation(
+                    conn, guest_ip, _rolling_cutoff(now_datetime), created_at
+                )
+            elif limit is not None:
                 used = conn.execute(
                     """
                     select count(*) from narrations
                     where requested_by_key_id = ? and created_at > ?
                     """,
-                    (auth.key_id, _rolling_cutoff(now_datetime)),
+                    (key_id, _rolling_cutoff(now_datetime)),
                 ).fetchone()[0]
                 if used >= limit:
                     raise GistError(
@@ -378,14 +404,14 @@ def start_narration(app, auth, external_id, revision_number, *, now_datetime=Non
                 """,
                 (
                     source.gist_revision_id,
-                    auth.key_id,
+                    key_id,
                     str(uuid.uuid4()),
                     source.text_sha256,
                     created_at,
                     created_at,
                 ),
             )
-            _insert_watcher(conn, cursor.lastrowid, auth.key_id, created_at)
+            _insert_watcher(conn, cursor.lastrowid, key_id, created_at)
             row = conn.execute(
                 "select * from narrations where id = ?", (cursor.lastrowid,)
             ).fetchone()
@@ -398,10 +424,20 @@ def start_narration(app, auth, external_id, revision_number, *, now_datetime=Non
 
 def get_narration_status(app, external_id, revision_number):
     with gist_connection(app) as conn:
-        source = load_narration_source(conn, app, external_id, revision_number)
-        row = _matching_narration(conn, source)
+        # Most public page views have no narration. Avoid extracting the
+        # entire article just to report that no one has requested it.
+        row = conn.execute(
+            """
+            select n.* from gists g
+            join gist_revisions r on r.gist_id = g.id
+            join narrations n on n.gist_revision_id = r.id
+            where g.external_id = ? and g.deleted_at is null and r.revision_number = ?
+            """,
+            (external_id, revision_number),
+        ).fetchone()
         if row is None:
             raise GistError("narration_not_found", "Audio has not been requested", 404)
+        source = load_narration_source(conn, app, external_id, revision_number)
         if row["text_sha256"] != source.text_sha256:
             raise GistError(
                 "source_mismatch", "Stored article source changed unexpectedly", 409
@@ -539,18 +575,13 @@ def reconcile_narration(app, narration_id):
         ).fetchone()
         if row is None or row["status"] in {"ready", "failed"}:
             return
-        key = conn.execute(
+        if row["requested_by_key_id"] is not None and not conn.execute(
             """
-            select revoked_at, audio_generation_daily_limit
-            from api_keys where id = ?
+            select 1 from api_keys where id = ? and revoked_at is null
+              and audio_generation_daily_limit is not 0
             """,
             (row["requested_by_key_id"],),
-        ).fetchone()
-        if (
-            key is None
-            or key["revoked_at"] is not None
-            or key["audio_generation_daily_limit"] == 0
-        ):
+        ).fetchone():
             _mark_failed(app, row["id"], row["service_job_id"], "access_revoked")
             return
         # Move checked jobs behind other pending work, including on service errors.

@@ -7,7 +7,7 @@ import {
   PublicGistNotFoundError,
   fetchPublicGistPayload
 } from "../../../../lib/gists";
-import { fetchPublicGist } from "../../../../lib/view-gist";
+import { fetchPublicGist, narrationFor } from "../../../../lib/view-gist";
 import { buildGistMetadata } from "../../../../lib/gist-metadata";
 import { fetchCurrentSession } from "../../../../lib/auth";
 import { getSiteChromeConfig } from "../../../../lib/site-config";
@@ -58,7 +58,7 @@ export default async function GistRevisionPage({ params }: PageProps) {
       className={hasMultipleFiles ? "page-shell page-shell-gist" : "page-shell"}
     >
       <GistViewer
-        canUseNarration={session?.can_generate_audio === true}
+        narration={narrationFor(gist, session)}
         chrome={chrome}
         gist={gist}
       />

@@ -1,5 +1,7 @@
 import hashlib
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+
 import pytest
 
 from gist_api import narration as narration_module
@@ -66,7 +68,7 @@ def test_extract_narration_text_enforces_exact_character_limit():
     assert exc_info.value.code == "narration_too_long"
 
 
-def test_narration_is_on_demand_and_requires_a_web_session(client, app):
+def test_narration_is_on_demand_and_shared_across_guests_and_accounts(client, app):
     key = make_key(app)
     created = create_gist(
         client,
@@ -95,8 +97,17 @@ def test_narration_is_on_demand_and_requires_a_web_session(client, app):
         client.post("/api/v1/gists/bad/revisions/0/narration", json={}).status_code
         == 404
     )
-    assert client.post(path, json={}).status_code == 401
     assert client.post(path, headers=auth_header(key), json={}).status_code == 401
+    assert client.get(path).status_code == 404
+    assert client.post(path, json={"text": "caller supplied"}).status_code == 400
+    assert client.options(path).headers["Access-Control-Allow-Origin"] == "https://gist.example.com"
+    assert client.post(path, json={}).status_code == 202
+    assert client.get(path).get_json()["status"] == "pending"
+    assert client.get("/api/v1/me/listen-queue").status_code == 401
+    with gist_connection(app) as conn:
+        assert conn.execute("select requested_by_key_id from narrations").fetchone()[0] is None
+        assert conn.execute("select count(*) from narration_watchers").fetchone()[0] == 0
+        assert conn.execute("select count(*) from listen_queue").fetchone()[0] == 0
 
     _login(client, key)
     bad_body = client.post(path, json={"text": "caller supplied"})
@@ -104,6 +115,7 @@ def test_narration_is_on_demand_and_requires_a_web_session(client, app):
     created = client.post(path, json={})
     assert created.status_code == 202
     assert created.get_json() == {"status": "pending", "retryable": False}
+    assert client.get("/api/v1/me/listen-queue").get_json()["items"][0]["gist_id"] == gist_id
 
     with gist_connection(app) as conn:
         row = conn.execute("select * from narrations").fetchone()
@@ -166,6 +178,48 @@ def test_daily_limit_ignores_display_name_and_does_not_count_cache_hits(client, 
     assert limited.get_json()["error"]["code"] == "daily_limit"
 
 
+def test_guest_quota_counts_only_new_recordings_per_ip(client, app):
+    key = make_key(app)
+    paths = [_narration_path(_create_markdown_gist(client, key)) for _ in range(5)]
+    headers = {"X-Forwarded-For": "192.0.2.1, 203.0.113.5"}
+    for path in paths[:3]:
+        assert client.post(path, headers=headers, json={}).status_code == 202
+    assert client.post(paths[0], headers=headers, json={}).status_code == 202
+    limited = client.post(paths[3], headers=headers, json={})
+    assert limited.status_code == 429
+    assert limited.get_json()["error"]["code"] == "daily_limit"
+    assert limited.headers["Access-Control-Allow-Origin"] == "https://gist.example.com"
+    assert client.get(paths[3]).status_code == 404
+    assert client.post(paths[3], json={}, headers={"X-Forwarded-For": "192.0.2.1"}).status_code == 202
+    _login(client, key)
+    assert client.post(paths[4], headers=headers, json={}).status_code == 202
+    with gist_connection(app) as conn:
+        assert conn.execute("select count(*) from guest_narration_events").fetchone()[0] == 4
+
+
+def test_guest_quota_rolls_after_24_hours_and_serializes_concurrent_requests(client, app):
+    key = make_key(app)
+    ids = [_create_markdown_gist(client, key) for _ in range(5)]
+    now = datetime(2026, 12, 1, 23, 59, tzinfo=timezone.utc)
+
+    def generate(gist_id, at=now):
+        return start_narration(app, None, gist_id, 1, guest_ip="192.0.2.1", now_datetime=at)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert all(result["status"] == "pending" for result in pool.map(generate, [ids[0]] * 2))
+    generate(ids[1])
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        jobs = [pool.submit(generate, gist_id) for gist_id in ids[2:4]]
+    assert sorted(job.exception().status if job.exception() else 202 for job in jobs) == [202, 429]
+    with pytest.raises(GistError) as exc:
+        generate(ids[4], now + timedelta(hours=24, milliseconds=-1))
+    assert exc.value.status == 429
+    assert generate(ids[4], now + timedelta(hours=24))["status"] == "pending"
+    with gist_connection(app) as conn:
+        assert conn.execute("select count(*) from guest_narration_events").fetchone()[0] == 1
+        assert conn.execute("select count(*) from narrations").fetchone()[0] == 4
+
+
 def test_audio_limit_zero_disables_capability_and_null_is_unlimited(client, app):
     disabled_key = make_key(app, "disabled")
     with gist_connection(app) as conn:
@@ -178,6 +232,8 @@ def test_audio_limit_zero_disables_capability_and_null_is_unlimited(client, app)
     assert client.get("/api/v1/me/gists").get_json()["playlist_count"] == 0
     gist_id = _create_markdown_gist(client, disabled_key)
     assert client.post(_narration_path(gist_id), json={}).status_code == 403
+    assert client.get(_narration_path(gist_id)).status_code == 403
+    assert client.head(_narration_path(gist_id) + "/audio").status_code == 403
 
     client.delete("/api/v1/auth/session")
     unlimited_key = make_key(app, "unlimited")
@@ -406,3 +462,28 @@ def test_audio_grants_are_limited_per_account_and_expire(client, app, monkeypatc
     assert not audio_links.valid_audio_link(app, gist_id, "1", ticket)
     clock += 3300
     assert client.head(path).status_code == 307
+
+
+def test_guest_link_limits_are_independent_and_tickets_expire(client, app, monkeypatch):
+    from gist_api import audio_links
+
+    key = make_key(app)
+    gist_id = _create_markdown_gist(client, key)
+    path = _narration_path(gist_id) + "/audio"
+    app.config["AUDIO_LINKS_PER_HOUR"] = 1
+    clock = 1_800_000_000 + 3599
+    monkeypatch.setattr(audio_links.time, "time", lambda: clock)
+    grant = client.head(path)
+    assert grant.status_code == 307
+    assert grant.headers["Access-Control-Allow-Origin"] == "https://gist.example.com"
+    ticket = grant.location.split("ticket=")[1]
+    assert client.get(path).status_code == 429
+    assert client.get(path, headers={"X-Forwarded-For": "192.0.2.1"}).status_code == 307
+    clock += 1
+    assert client.head(path).status_code == 307
+    assert audio_links.valid_audio_link(app, gist_id, "1", ticket)
+    assert not audio_links.valid_audio_link(app, gist_id, "2", ticket)
+    _login(client, key)
+    assert client.get(path).status_code == 307
+    clock += 299
+    assert not audio_links.valid_audio_link(app, gist_id, "1", ticket)

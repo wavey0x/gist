@@ -18,6 +18,7 @@ import {
 } from "../lib/gists";
 import type { SiteChromeConfig } from "../lib/site-config";
 import { ArticleAudio } from "./ArticleAudio";
+import type { NarrationAccess } from "../lib/view-gist";
 import { CodeCopyButton } from "./CodeCopyButton";
 import { CodeWrapToggle } from "./CodeWrapToggle";
 import { LocalTimestamp } from "./LocalTimestamp";
@@ -38,7 +39,7 @@ type GistViewerProps = {
   customContent?: ReactNode;
   customDiffFromRevisionNumber?: number;
   customView?: "diff";
-  canUseNarration?: boolean;
+  narration: NarrationAccess | null;
 };
 
 const MINUTE_MS = 60 * 1000;
@@ -79,7 +80,7 @@ function formatRelativeDate(value: string, now: number) {
 }
 
 export function GistViewer({
-  canUseNarration = false,
+  narration,
   chrome,
   gist,
   customContent = null,
@@ -348,7 +349,6 @@ export function GistViewer({
   const customDiffIsCurrent = viewMode === "custom" && customView === "diff";
   const rawIsVisible = viewMode === "raw" && Boolean(singleFile);
   const narrationIsActive =
-    canUseNarration &&
     (viewMode === "files" || viewMode === "custom" || rawIsVisible) &&
     primaryFile?.kind === "markdown";
 
@@ -379,7 +379,7 @@ export function GistViewer({
             onClick={() => void refreshRoute(new AbortController().signal)}>View updated gist</button> : null}
         </GistHeading>
         <ArticleAudio
-          active={narrationIsActive}
+          narration={narrationIsActive ? narration : null}
           articleTitle={articleAudioTitle}
           authorName={gist.author_name}
           gistId={gist.id}

@@ -57,22 +57,28 @@ only one worker process.
 
 ## Article Audio
 
-Article audio is generated on demand from the canonical stored Markdown
-revision. It requires an authenticated browser session; callers cannot supply
-text, a voice, a URL, or a filesystem path. Ordinary API keys can start three
-new generations in a rolling 24-hour window. Cache hits do not consume the
-limit. Set a key to unlimited or disabled with:
+Anyone with a gist link can listen to or request audio for its stored Markdown
+revision. Send an empty JSON object to request narration. Callers cannot supply
+text, a voice, a URL, or a filesystem path. Guests can start three new
+recordings per IP address in a rolling 24-hour window. Signed-in users have a
+separate per-key limit that defaults to three. Pending and ready recordings
+are shared and do not count toward either limit. Only signed-in requests add
+items to a listening queue or register for notifications and offline sync.
+Set a key to unlimited or disabled with the following commands.
 
 ```sh
 uv run admin keys audio-limit <key_prefix_or_id> unlimited
 uv run admin keys audio-limit <key_prefix_or_id> 0
 ```
 
-The authenticated audio endpoint issues a five-minute redirect for GET or HEAD.
+The audio endpoint issues a five-minute redirect for GET or HEAD.
 The signed delivery URL supports byte ranges. Treat the URL as a bearer
 credential and redact its `ticket` query parameter and redirect Location from
-logs. Link issuance is limited by `AUDIO_LINKS_PER_HOUR` (default 180), and
-each worker serves up to three concurrent audio streams.
+logs. Link issuance is limited by `AUDIO_LINKS_PER_HOUR` (default 180) per
+account or guest IP. Each worker serves up to three concurrent audio streams.
+Guests contact the public API directly so it sees the visitor's IP address.
+Set `PUBLIC_GIST_BASE_URL` to the frontend origin and allow OPTIONS for the
+narration routes.
 
 Configure `NARRATION_SERVICE_ORIGIN` with the service's HTTPS base path and
 `NARRATION_SERVICE_TOKEN` with Wavey Gist's tenant credential. The API sends
@@ -82,7 +88,7 @@ subscriptions.
 
 The default limits are 100,000 extracted narration characters and 128 MiB per
 MP3. Canonical files remain private in the narration service. Browsers reach
-them only through a signed `narration/file` link minted by the authenticated
+them only through a signed `narration/file` link minted by the
 audio route; it supports byte ranges and an exact SHA-256 ETag. Deletion
 delivery is idempotent.
 
@@ -124,7 +130,7 @@ All settings are environment variables; see [.env.example](.env.example).
 | `NARRATION_SERVICE_TOKEN` | required for audio | Tenant credential for the narration service. |
 | `GIST_NARRATION_TEXT_LIMIT_CHARS` | `100000` | Maximum narration characters. |
 | `GIST_NARRATION_FILE_LIMIT_BYTES` | `134217728` | Maximum size of one narration MP3. |
-| `AUDIO_LINKS_PER_HOUR` | `180` | Playback links per account per UTC hour. |
+| `AUDIO_LINKS_PER_HOUR` | `180` | Playback links per account or guest IP per UTC hour. |
 | `WEB_PUSH_VAPID_PUBLIC_KEY` | unset | Enables Web Push. |
 | `WEB_PUSH_VAPID_PRIVATE_KEY_FILE` | unset | Worker-only VAPID private key file. |
 | `WEB_PUSH_VAPID_SUBJECT` | unset | Worker-only `mailto:` or HTTPS subject. |
@@ -140,6 +146,9 @@ GET    /api/v1/gists/{gist_id}/render
 GET    /api/v1/gists/{gist_id}/revisions/{revision_number}/render
 GET    /api/v1/images/{image_id}
 GET    /api/v1/avatars/{filename}
+POST   /api/v1/gists/{gist_id}/revisions/{revision_number}/narration
+GET    /api/v1/gists/{gist_id}/revisions/{revision_number}/narration
+GET    /api/v1/gists/{gist_id}/revisions/{revision_number}/narration/audio
 GET    /api/v1/gists/{gist_id}/revisions/{revision_number}/narration/file?ticket=…
 ```
 
@@ -209,16 +218,13 @@ GET    /api/v1/me/notification-settings
 PUT    /api/v1/me/notification-settings
 PUT    /api/v1/me/push-subscriptions
 DELETE /api/v1/me/push-subscriptions
-POST   /api/v1/gists/{gist_id}/revisions/{revision_number}/narration
-GET    /api/v1/gists/{gist_id}/revisions/{revision_number}/narration
-GET    /api/v1/gists/{gist_id}/revisions/{revision_number}/narration/audio
 ```
 
 The listen queue is an ordered list of gists per key. `PUT` replaces the order
 with `{"gist_ids": [...]}` (unknown or deleted gists are dropped). Each item
 resolves to the newest revision with ready audio, so a recording for a newer
 revision always supersedes older ones; `updating` is true while a newer
-revision's audio is still generating. Requesting narration appends the gist.
+revision's audio is still generating. Requesting narration while signed in appends the gist.
 
 `/api/v1/me/gists` returns gists owned by the logged-in key plus aggregate
 active-gist statistics. It supports the same search and pagination parameters

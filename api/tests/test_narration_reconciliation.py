@@ -1,5 +1,7 @@
 import hashlib
 
+import pytest
+
 from gist_api import narration as narration_module
 from gist_api.db import gist_connection
 from gist_api.narration import (
@@ -31,7 +33,7 @@ class AudioResponse:
         pass
 
 
-def _request(client, app):
+def _request(client, app, *, guest=False):
     key = make_key(app)
     created = create_gist(
         client,
@@ -40,14 +42,16 @@ def _request(client, app):
         title="Article",
     )
     gist_id = created.get_json()["id"]
-    assert client.post("/api/v1/auth/session", json={"api_key": key}).status_code == 200
+    if not guest:
+        assert client.post("/api/v1/auth/session", json={"api_key": key}).status_code == 200
     response = client.post(f"/api/v1/gists/{gist_id}/revisions/1/narration", json={})
     assert response.status_code == 202
     return key, gist_id
 
 
-def test_reconciliation_publishes_verified_audio_once(monkeypatch, client, app):
-    _key, gist_id = _request(client, app)
+@pytest.mark.parametrize("guest", [False, True])
+def test_reconciliation_publishes_verified_audio_once(monkeypatch, client, app, guest):
+    _key, gist_id = _request(client, app, guest=guest)
     audio = b"ID3-shared-service-audio"
     sha256 = hashlib.sha256(audio).hexdigest()
     submissions = []
@@ -96,6 +100,12 @@ def test_reconciliation_publishes_verified_audio_once(monkeypatch, client, app):
 
     status = client.get(f"/api/v1/gists/{gist_id}/revisions/1/narration").get_json()
     assert status["status"] == "ready"
+    if guest:
+        assert status["audio_url"] == f"https://api.example.com/api/v1/gists/{gist_id}/revisions/1/narration/audio"
+        assert client.post(f"/api/v1/gists/{gist_id}/revisions/1/narration", json={}).status_code == 200
+        with gist_connection(app) as conn:
+            assert conn.execute("select count(*) from guest_narration_events").fetchone()[0] == 1
+            assert conn.execute("select count(*) from narration_watchers").fetchone()[0] == 0
     grant = client.get(f"/api/v1/gists/{gist_id}/revisions/1/narration/audio")
     response = client.get(grant.headers["Location"], buffered=True)
     assert response.data == audio

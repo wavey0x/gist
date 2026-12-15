@@ -16,7 +16,7 @@ and raw text.
 - First-party image uploads, plus opt-in image previews and galleries.
 - A home page with an account-synced listening queue and a library of your
   gists and browser-local reading history, with owner-scoped search.
-- On-demand article audio, Web Push alerts, and an installable offline reader.
+- On-demand article audio without login, Web Push alerts, and an installable offline reader.
 - Owner-scoped API keys, sanitized stored HTML, and SQLite persistence.
 
 ## Architecture

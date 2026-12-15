@@ -6,6 +6,9 @@ const origin = "http://127.0.0.1:4311";
 const audio = readFileSync(new URL("./fixtures/silence.mp3", import.meta.url));
 const offlineAudioId = "GalleryAudioOffline01";
 const audioPath = `/api/v1/gists/${offlineAudioId}/revisions/1/narration`;
+const guestAudioPath = "/api/v1/gists/GalleryAudioGuest01/revisions/1/narration";
+let guestAudioRequested = false;
+let guestAudioLimited = false;
 // An account whose recordings outgrow the offline storage limit. The newest
 // gist comes first and only gains its recording when a test asks for it.
 const budgetIds = [5, 1, 2, 3, 4].map((number) => `GalleryAudioBudget0${number}`);
@@ -366,19 +369,42 @@ http
         }))
       });
     }
+    if (url.pathname === "/guest-audio/reset") {
+      guestAudioRequested = url.searchParams.has("ready");
+      guestAudioLimited = url.searchParams.has("limited");
+      return respond(200, {});
+    }
+    if (url.pathname.includes("/narration") && /^http:\/\/127\.0\.0\.1:\d+$/.test(req.headers.origin ?? "")) {
+      res.setHeader("Access-Control-Allow-Origin", req.headers.origin);
+    }
+    if (url.pathname.startsWith(guestAudioPath)) {
+      if (req.headers.cookie) return respond(403, {});
+      res.setHeader("Access-Control-Allow-Headers", "Content-Type, Range");
+      res.setHeader("Access-Control-Allow-Methods", "GET, HEAD, POST, OPTIONS");
+      if (req.method === "OPTIONS") { res.writeHead(204); return res.end(); }
+      if (req.method === "POST") {
+        if (req.headers["content-type"] !== "application/json") return respond(400, {});
+        if (guestAudioLimited) return respond(429, { error: { code: "daily_limit" } });
+        guestAudioRequested = true;
+        return respond(202, { status: "pending", retryable: false });
+      }
+      if (!guestAudioRequested) return respond(404, {});
+      if (url.pathname === guestAudioPath) {
+        return respond(200, {
+          status: "ready", retryable: false,
+          audio_url: `${origin}${guestAudioPath}/audio`
+        });
+      }
+    }
     // The frontend receives a redirect. The browser reads the bytes here,
     // on the fixture API's separate origin, just as it does in production.
     if (url.pathname.endsWith("/narration/audio")) {
-      if (!signedIn) return respond(401, {});
+      if (!signedIn && !url.pathname.startsWith(guestAudioPath)) return respond(401, {});
       res.writeHead(307, { location: `${origin}${url.pathname.replace(/audio$/, "file")}?ticket=fixture` });
       return res.end();
     }
     if (url.pathname.endsWith("/narration/file")) {
       if (url.searchParams.get("ticket") !== "fixture") return respond(403, {});
-      // The offline test starts its own loopback frontend on an ephemeral port.
-      if (/^http:\/\/127\.0\.0\.1:\d+$/.test(req.headers.origin ?? "")) {
-        res.setHeader("Access-Control-Allow-Origin", req.headers.origin);
-      }
       res.setHeader("Access-Control-Allow-Headers", "Range, If-Range, X-Offline-Save");
       res.setHeader("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
       if (req.method === "OPTIONS") { res.writeHead(204); return res.end(); }
@@ -416,7 +442,7 @@ http
         audio_url: `/api/gists/${offlineAudioId}/revisions/1/narration/audio`
       });
     }
-    if (url.pathname === `${audioPath}/file`) {
+    if (url.pathname === `${audioPath}/file` || url.pathname === `${guestAudioPath}/file`) {
       res.writeHead(200, { "content-type": "audio/mpeg", "content-length": audio.length });
       return res.end(audio);
     }

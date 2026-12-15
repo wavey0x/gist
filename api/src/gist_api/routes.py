@@ -437,7 +437,13 @@ def read_offline_manifest():
     return body
 
 
-def require_audio_session():
+def require_audio_session(*, allow_guest=False):
+    if (
+        allow_guest
+        and WEB_SESSION_COOKIE_NAME not in request.cookies
+        and "Authorization" not in request.headers
+    ):
+        return None, None
     auth, response = require_web_session()
     if response:
         return None, response
@@ -630,51 +636,51 @@ def _validate_narration_target(gist_id, revision_number):
     return None
 
 
-@gists_api.route(
-    "/api/v1/gists/<gist_id>/revisions/<revision_number>/narration",
-    methods=["POST"],
-)
-def create_gist_revision_narration(gist_id, revision_number):
-    response = _validate_narration_target(gist_id, revision_number)
-    if response:
-        return response
-    auth, response = require_web_session()
-    if response:
-        return response
-    if auth.audio_generation_daily_limit == 0:
-        return error_response("forbidden", "Audio access is disabled", 403)
-    try:
-        parse_json_body(set())
-        body = start_narration(
-            current_app,
-            auth,
-            gist_id,
-            revision_number,
+@gists_api.after_request
+def narration_headers(response):
+    # Guests contact the API directly for IP-limited requests. Cover
+    # preflights, redirects and quota errors as well as successful responses.
+    if request.endpoint in {
+        "gists_api.gist_revision_narration",
+        "gists_api.read_gist_revision_narration_audio",
+    }:
+        response.headers["Access-Control-Allow-Origin"] = current_app.config[
+            "PUBLIC_GIST_BASE_URL"
+        ].rstrip("/")
+        response.headers["Access-Control-Allow-Methods"] = "GET, HEAD, POST, OPTIONS"
+        response.headers["Access-Control-Allow-Headers"] = (
+            "Content-Type, Range, If-Range, If-None-Match"
         )
-        return jsonify(body), 202 if body["status"] == "pending" else 200
-    except GistError as error:
-        return error_response(error.code, error.message, error.status)
-
-
-@gists_api.route(
-    "/api/v1/gists/<gist_id>/revisions/<revision_number>/narration",
-    methods=["GET"],
-)
-def read_gist_revision_narration(gist_id, revision_number):
-    response = _validate_narration_target(gist_id, revision_number)
-    if response:
-        return response
-    auth, response = require_web_session()
-    if response:
-        return response
-    if auth.audio_generation_daily_limit == 0:
-        return error_response("forbidden", "Audio access is disabled", 403)
-    try:
-        response = jsonify(
-            get_narration_status(current_app, gist_id, revision_number)
-        )
+        response.headers["Access-Control-Expose-Headers"] = "Retry-After"
         response.headers["Cache-Control"] = "private, no-store"
+    return response
+
+
+@gists_api.route(
+    "/api/v1/gists/<gist_id>/revisions/<revision_number>/narration",
+    methods=["GET", "POST"],
+)
+def gist_revision_narration(gist_id, revision_number):
+    response = _validate_narration_target(gist_id, revision_number)
+    if response:
         return response
+    auth, response = require_audio_session(allow_guest=True)
+    if response:
+        return response
+    try:
+        if request.method == "POST":
+            parse_json_body(set())
+            body = start_narration(
+                current_app, auth, gist_id, revision_number,
+                guest_ip=None if auth else _client_ip(),
+            )
+        else:
+            body = get_narration_status(current_app, gist_id, revision_number)
+        if auth is None and body["status"] == "ready":
+            origin = current_app.config["PUBLIC_API_BASE_URL"].rstrip("/")
+            body["audio_url"] = f"{origin}{request.path}/audio"
+        started = request.method == "POST" and body["status"] == "pending"
+        return jsonify(body), 202 if started else 200
     except GistError as error:
         return error_response(error.code, error.message, error.status)
 
@@ -687,13 +693,16 @@ def read_gist_revision_narration_audio(gist_id, revision_number):
     response = _validate_narration_target(gist_id, revision_number)
     if response:
         return response
-    auth, response = require_audio_session()
+    auth, response = require_audio_session(allow_guest=True)
     if response:
         return response
-    link, retry_after = issue_audio_link(current_app, auth.key_id, gist_id, revision_number)
+    link, retry_after = issue_audio_link(
+        current_app, auth.key_id if auth else None, gist_id, revision_number,
+        source_ip=None if auth else _client_ip(),
+    )
     if link is None:
-        return "", 429, {"Retry-After": str(retry_after), "Cache-Control": "private, no-store"}
-    return "", 307, {"Location": link, "Cache-Control": "private, no-store"}
+        return "", 429, {"Retry-After": str(retry_after)}
+    return "", 307, {"Location": link}
 
 
 _audio_streams = BoundedSemaphore(3)

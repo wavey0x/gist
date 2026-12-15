@@ -54,7 +54,7 @@ def test_fresh_database_uses_current_schema_baseline(tmp_path):
             )
         }
 
-    assert versions == [1, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
+    assert versions == [1, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
     assert api_key_columns == [
         "id",
         "name",
@@ -69,6 +69,7 @@ def test_fresh_database_uses_current_schema_baseline(tmp_path):
     ]
     assert "web_sessions" in tables
     assert "audio_link_limits" in tables
+    assert "guest_narration_events" in tables
     assert "listen_queue" in tables
     assert "idx_listen_queue_key_position" in indexes
     assert "api_write_events" in tables
@@ -107,6 +108,30 @@ def test_migrations_ignore_current_working_directory(monkeypatch, tmp_path):
 
     assert reloaded.MIGRATIONS_DIR.name == "migrations"
     assert reloaded.MIGRATIONS_DIR.parent.name == "api"
+
+
+def test_guest_audio_migration_preserves_account_link_window(monkeypatch, tmp_path):
+    migrations = migration_module._read_migrations()
+    config = {"SQLITE_DB_PATH": str(tmp_path / "audio.sqlite3")}
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            migration_module, "_read_migrations",
+            lambda: [m for m in migrations if m.version < 18],
+        )
+        old_app = create_app(config)
+    with gist_connection(old_app) as conn, conn:
+        create_api_key(conn, "listener")
+        key_id = conn.execute("select id from api_keys").fetchone()[0]
+        conn.execute(
+            "insert into audio_link_limits values (?, ?, 3600, 7)",
+            (key_id, b"test-signing-key"),
+        )
+    with gist_connection(create_app(config)) as conn:
+        row = conn.execute("select * from audio_link_limits").fetchone()
+        assert row["id"] == row["api_key_id"] == key_id
+        assert row["source_ip"] is None
+        assert row["signing_key"] == b"test-signing-key"
+        assert (row["window_start"], row["issued"]) == (3600, 7)
 
 
 def test_shared_service_cutover_retains_ready_audio_without_runtime_fallback(
@@ -190,6 +215,7 @@ def test_shared_service_cutover_retains_ready_audio_without_runtime_fallback(
             "select count(*) from narration_watchers"
         ).fetchone()[0]
     assert row["id"] == 41
+    assert row["requested_by_key_id"] == key_id
     assert row["status"] == "ready"
     assert row["audio_sha256"] == hashlib.sha256(audio).hexdigest()
     assert row["engine_fingerprint"] == "old-engine"
@@ -313,7 +339,7 @@ def test_migration_10_seeds_existing_api_keys(tmp_path):
         "new_gist_enabled": 1,
         "edited_gist_enabled": 0,
     }
-    assert version == 17
+    assert version == 18
     assert audio_limit == 3
 
 

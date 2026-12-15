@@ -8,7 +8,7 @@ import {
   PublicGistNotFoundError,
   fetchPublicGistPayload
 } from "../../../../lib/gists";
-import { fetchPublicGist } from "../../../../lib/view-gist";
+import { fetchPublicGist, narrationFor } from "../../../../lib/view-gist";
 import { buildGistMetadata } from "../../../../lib/gist-metadata";
 import { fetchCurrentSession } from "../../../../lib/auth";
 import { getSiteChromeConfig } from "../../../../lib/site-config";
@@ -88,7 +88,7 @@ export default async function GistRevisionDiffPage({ params }: PageProps) {
   return (
     <main className="page-shell">
       <GistViewer
-        canUseNarration={session?.can_generate_audio === true}
+        narration={narrationFor(toRevision, session)}
         chrome={chrome}
         gist={toRevision}
         customDiffFromRevisionNumber={fromRevision.revision_number}
